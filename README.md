@@ -181,8 +181,10 @@ dotnet publish chat-menu\src -c Release -o chat-menu\next
 Когда сборка прошла, замени программу одной командой:
 
 ```powershell
-Stop-Process -Name ChatMenu -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300; Copy-Item chat-menu\next\* chat-menu\app -Recurse -Force; explorer.exe "$PWD\chat-menu\app\ChatMenu.exe"
+Stop-Process -Name ChatMenu -ErrorAction SilentlyContinue; foreach ($try in 1..40) { try { Copy-Item chat-menu\next\* chat-menu\app -Recurse -Force -ErrorAction Stop; 'Заменено'; break } catch { Start-Sleep -Milliseconds 100 } }; explorer.exe "$PWD\chat-menu\app\ChatMenu.exe"
 ```
+
+Файлы освобождаются не сразу после закрытия меню, поэтому копирование повторяется. Если слово «Заменено» не появилось, запустилась старая версия.
 
 Запускай именно через `explorer.exe`: программа, запущенная прямо из чата, может закрыться вместе с Claude.
 
