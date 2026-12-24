@@ -8,8 +8,8 @@ namespace ChatMenu;
 /// <summary>Glides the list to where the wheel sends it, instead of jumping three lines at a time.</summary>
 public sealed class SmoothWheel
 {
-    // One wheel notch is 120 and moves about two and a half rows. Shorter is snappier.
-    private const double PerNotch = 120, SettleMs = 42, FarSettleMs = 75;
+    // One wheel notch is 120 and moves a bit under two rows. Shorter is snappier.
+    private const double PerNotch = 72, SettleMs = 42, FarSettleMs = 75;
 
     private readonly ScrollViewer _viewer;
     private readonly Stopwatch _clock = new();
