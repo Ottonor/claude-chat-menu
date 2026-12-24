@@ -362,8 +362,27 @@ public partial class MainWindow : Window
         if (row.Chat.HasWorktree && MessageBox.Show(this,
                 $"У чата «{row.Title}» своя рабочая копия проекта. Claude уберёт её вместе с чатом, и файлы, которых нет в Git, могут пропасть.\n\nВсё равно в архив?",
                 "Чаты", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (row.Id == OnScreen()) LeaveAndArchive(row);
+        else Remove(row, Asks.Archive);
+    }
+
+    /// <summary>Claude keeps the chat that is open on screen, so the one looked at before it is opened first.</summary>
+    private async void LeaveAndArchive(ChatRow row)
+    {
+        if (_chats.Where(chat => chat.Id != row.Id).MaxBy(chat => chat.LastSeen) is { } next)
+        {
+            var since = Now();
+            _gone[row.Id] = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+            Change(() => My.Seen[next.Id] = since);
+            Start(() => Links.OpenChat(next.Id));
+            for (var wait = 0; wait < 40 && !IsOpened(next.Id, since); wait++) await Task.Delay(100);
+        }
+
         Remove(row, Asks.Archive);
     }
+
+    // By Claude's own record, not by the press here: only then has the window really changed.
+    private bool IsOpened(string id, long since) => _read.Any(chat => chat.Id == id && chat.LastSeen >= since);
 
     private void Star(ChatRow? row)
     {
