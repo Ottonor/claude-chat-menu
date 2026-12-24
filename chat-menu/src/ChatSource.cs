@@ -24,6 +24,8 @@ public sealed class ChatSource
     private static readonly string Live = Path.Combine(Store.Folder, "live.json");
     private static readonly TimeSpan LiveFor = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan NewsFor = TimeSpan.FromDays(7);
+    // Older talks are not opened: reading them all would slow the start.
+    private static readonly TimeSpan QuestionFor = TimeSpan.FromDays(30);
 
     private readonly Dictionary<string, (DateTime Time, Row? Row)> _cache = [];
 
@@ -180,7 +182,7 @@ public sealed class ChatSource
             id, title == "" ? "Без названия" : title, folder, parent,
             Number(one, "latestUserFrameAt") is > 0 and var asked ? asked : Number(one, "lastActivityAt"),
             Number(one, "createdAt"), Number(one, "lastFocusedAt"), Number(one, "lastTurnEdgeAt"),
-            isWorking, IsBlockedIn(one), Text(one, "cliSessionId"), isArchived, Text(one, "worktreePath") != "", isSideChat);
+            isWorking, !isArchived && (IsBlockedIn(one) || HasQuestion(one)), Text(one, "cliSessionId"), isArchived, Text(one, "worktreePath") != "", isSideChat);
     }
 
     /// <summary>
@@ -191,6 +193,12 @@ public sealed class ChatSource
         one.TryGetProperty("postTurnSummary", out var summary) && summary.ValueKind == JsonValueKind.Object
         && Text(summary, "status_category") == "blocked"
         && Text(one, "postTurnSummaryFor") == Text(one, "lastAssistantUuid");
+
+    /// <summary>The app keeps "turnWrapUp" from the end of a turn until the person writes again.</summary>
+    private static bool HasQuestion(JsonElement one) =>
+        one.TryGetProperty("turnWrapUp", out var end) && end.ValueKind == JsonValueKind.Object
+        && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Number(one, "lastTurnEdgeAt") < QuestionFor.TotalMilliseconds
+        && Question.IsAskedIn(Text(one, "cliSessionId"));
 
     /// <summary>The app's own marks, sent by the chat-feed plugin; null when they are old.</summary>
     private static Dictionary<string, string>? ReadLive()
