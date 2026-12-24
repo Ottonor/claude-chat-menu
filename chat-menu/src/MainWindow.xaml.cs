@@ -57,7 +57,7 @@ public partial class MainWindow : Window
         [
             new(ModifierKeys.None, Key.Down, () => Enter(1), true),
             new(ModifierKeys.None, Key.Up, () => Enter(-1), true),
-            new(ModifierKeys.None, Key.F2, () => Edit(Hovered()?.Id)),
+            new(ModifierKeys.None, Key.F2, () => Edit(Hovered()?.Key)),
             new(ModifierKeys.Control, Key.D, () => Star(Hovered())),
             new(ModifierKeys.Control, Key.U, () => MarkRead(Hovered())),
             new(ModifierKeys.Control, Key.Enter, () => Split(Hovered()), true),
@@ -277,10 +277,10 @@ public partial class MainWindow : Window
             My.IsAll, _isArchive, Search.Text, My.Grouping, My.Sorting,
             My.Closed.ToHashSet(), _whole, _editing, My.Projects, My.WorkingProjects, Held));
         // A half-typed name stays until it is done.
-        if (_editing is null || !ChatRows.Any(row => row.IsEditing && row.Id == _editing))
+        if (_editing is null || !ChatRows.Any(row => row.IsEditing && row.Key == _editing))
         {
             // A changed row is a new row on screen, so the keyboard has to be put back on it.
-            var focused = IsActive ? Focused()?.Id : null;
+            var focused = IsActive ? Focused() : null;
             _top.Merge(top);
             _rest.Merge(rest);
             TopCard.Visibility = top.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -374,10 +374,11 @@ public partial class MainWindow : Window
         });
     }
 
-    private void Edit(string? id)
+    /// <param name="key">The key of the row, not of the chat: a chat can have two.</param>
+    private void Edit(string? key)
     {
-        if (id is null && _editing is null) return;
-        _editing = id;
+        if (key is null && _editing is null) return;
+        _editing = key;
         Draw();
     }
 
@@ -406,7 +407,8 @@ public partial class MainWindow : Window
 
     private void Rename(TextBox box)
     {
-        if (_editing is not { } id || RowOf(box) is not { } row || row.Id != id) return;
+        if (_editing is not { } key || RowOf(box) is not { } row || row.Key != key) return;
+        var id = row.Id;
         var name = box.Text.Trim();
         _editing = null;
         Change(() =>
@@ -423,16 +425,20 @@ public partial class MainWindow : Window
     private ChatRow? Hovered() => (Mouse.DirectlyOver as FrameworkElement)?.DataContext as ChatRow;
 
     /// <param name="isShown">Whether to scroll to it: not when only the row was redrawn.</param>
-    private bool Focus(string id, bool isShown = true)
+    private bool Focus(ChatRow row, bool isShown = true)
     {
-        var pane = _top.Items.Any(one => one.Key == id) ? _top : _rest;
-        if (pane.Items.FirstOrDefault(one => one.Key == id) is not { } item) return false;
+        // If that very row is gone, the chat's other one will do.
+        var isTop = Has(_top, true) && (row.IsTop || !Has(_rest, false));
+        var (pane, key) = (isTop ? _top : _rest, ChatRow.KeyOf(row.Id, isTop));
+        if (pane.Items.FirstOrDefault(one => one.Key == key) is not { } item) return false;
         pane.List.UpdateLayout();
         if (pane.List.ItemContainerGenerator.ContainerFromItem(item) is not { } place) return false;
         if (FindOpen(place) is not { } open || !open.Focus()) return false;
         // With a little air, so the row never sticks to the edge of the list.
         if (isShown) ((FrameworkElement)place).BringIntoView(new Rect(0, -48, 1, 48 + 40 + 48));
         return true;
+
+        bool Has(Pane place, bool isUpper) => place.Items.Any(one => one.Key == ChatRow.KeyOf(row.Id, isUpper));
 
         static Button? FindOpen(DependencyObject from)
         {
@@ -454,13 +460,13 @@ public partial class MainWindow : Window
         _dock.Follow(_window, Wanted());
         Activate();
         var rows = ChatRows.ToList();
-        if ((rows.Find(row => row.IsCurrent) ?? rows.FirstOrDefault()) is { } row) Focus(row.Id);
+        if ((rows.Find(row => row.IsCurrent) ?? rows.FirstOrDefault()) is { } row) Focus(row);
     }
 
     /// <summary>An arrow pressed with the mouse over the menu: the keyboard comes here, from the chat under the pointer.</summary>
     private void Enter(int by)
     {
-        var from = Hovered()?.Id;
+        var from = Hovered();
         Activate();
         if (from is not null && Focus(from)) Step(by);
         else Come();
@@ -475,8 +481,8 @@ public partial class MainWindow : Window
     {
         var rows = ChatRows.ToList();
         if (rows.Count == 0) return;
-        var at = Focused() is { } focused ? rows.FindIndex(row => row.Id == focused.Id) : by > 0 ? -1 : rows.Count;
-        Focus(rows[Math.Clamp(at + by, 0, rows.Count - 1)].Id);
+        var at = Focused() is { } focused ? rows.FindIndex(row => row.Key == focused.Key) : by > 0 ? -1 : rows.Count;
+        Focus(rows[Math.Clamp(at + by, 0, rows.Count - 1)]);
     }
 
     private void OnKey(object sender, KeyEventArgs e)
@@ -501,7 +507,7 @@ public partial class MainWindow : Window
             (false, Key.Enter) when isTyping => () => Open(ChatRows.FirstOrDefault()),
             _ when row is null || isTyping => null,
             (false, Key.Enter) => () => Open(row),
-            (false, Key.F2) => () => Edit(row.Id),
+            (false, Key.F2) => () => Edit(row.Key),
             (false, Key.Delete) => () => Archive(row),
             (true, Key.Enter) => () => Split(row),
             (true, Key.D) => () => Star(row),
@@ -517,7 +523,7 @@ public partial class MainWindow : Window
     private void OnChat(object sender, RoutedEventArgs e) => Open(RowOf(sender));
     private void OnOpenItem(object sender, RoutedEventArgs e) => Open(RowOf(sender));
     private void OnStarItem(object sender, RoutedEventArgs e) => Star(RowOf(sender));
-    private void OnRenameItem(object sender, RoutedEventArgs e) => Edit(RowOf(sender)?.Id);
+    private void OnRenameItem(object sender, RoutedEventArgs e) => Edit(RowOf(sender)?.Key);
     private void OnSplitItem(object sender, RoutedEventArgs e) => Split(RowOf(sender));
     private void OnArchiveItem(object sender, RoutedEventArgs e) => Archive(RowOf(sender));
 
@@ -706,10 +712,10 @@ public partial class MainWindow : Window
     {
         if (e.Key is not (Key.Enter or Key.Escape)) return;
         e.Handled = true;
-        var id = _editing;
+        var row = RowOf(sender);
         if (e.Key == Key.Enter) Rename((TextBox)sender);
         else Edit(null);
-        if (id is not null) Focus(id);
+        if (row is not null) Focus(row);
     }
 
     private void OnNameLost(object sender, KeyboardFocusChangedEventArgs e)
@@ -813,7 +819,7 @@ public partial class MainWindow : Window
         [
             ("Ground", "#F5F4EF", "#1F1F1F"), ("Sunk", "#EBE9E1", "#292929"), ("Hover", "#E4E1D7", "#303030"),
             ("Raised", "#FFFFFF", "#404040"), ("Line", "#DAD7CC", "#333333"), ("Ink", "#1F1E1D", "#EFEFEF"),
-            ("Soft", "#6B6860", "#9E9E9E"), ("Accent", "#B4532F", "#E08A66"), ("Good", "#3C7A3A", "#86C07F"),
+            ("Soft", "#6B6860", "#9E9E9E"), ("Calm", "#57544D", "#BDBDBD"), ("Accent", "#B4532F", "#E08A66"), ("Good", "#3C7A3A", "#86C07F"),
             ("Popup", "#FFFFFF", "#2B2B2B"), ("PopupHover", "#EFEDE6", "#3A3A3A"), ("PopupLine", "#DAD7CC", "#434343"),
             ("Track", "#CFCCC2", "#4C4C4C"), ("Used", "#257DE0", "#257DE0"), ("Bad", "#B3392F", "#E5776C"), ("Busy", "#3A6EA5", "#82AEDB"),
         ];
