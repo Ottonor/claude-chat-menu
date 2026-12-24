@@ -11,6 +11,12 @@ public sealed class Store
         public List<string> Main { get; set; } = [];
         public Dictionary<string, string> Names { get; set; } = [];
         public Dictionary<string, long> Seen { get; set; } = [];
+        /// <summary>Chats left in the middle of a question, until it is answered.</summary>
+        public HashSet<string> Left { get; set; } = [];
+        /// <summary>When the person said a chat needn't wait for them; it holds until the chat's next turn.</summary>
+        public Dictionary<string, long> Dropped { get; set; } = [];
+        /// <summary>Questions older than this stay out: the first start would bring up every one of the past months.</summary>
+        public long WaitingFrom { get; set; }
         public List<string> Closed { get; set; } = [];
         public bool IsAll { get; set; }
         /// <summary>Folders in the person's own order; empty until they drag one.</summary>
@@ -45,6 +51,7 @@ public sealed class Store
     {
         Directory.CreateDirectory(Folder);
         Value = Read();
+        if (Value.WaitingFrom == 0) Value.WaitingFrom = DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeMilliseconds();
     }
 
     /// <summary>Writes in the background, one after another, so a press never waits for the disk.</summary>

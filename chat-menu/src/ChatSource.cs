@@ -3,19 +3,21 @@ using System.Text.Json;
 
 namespace ChatMenu;
 
-public enum Status { Asks, Failed, Finished, Working, Idle }
+/// <summary>Asks is a question the person hasn't seen yet, Waiting is one they saw and left without an answer.</summary>
+public enum Status { Asks, Failed, Finished, Working, Waiting, Idle }
 
 /// <param name="Order">When the person last wrote there. A chat's own work never moves it in the list.</param>
+/// <param name="IsBlocked">The chat ended its turn with something only the person can answer or do.</param>
 public sealed record Chat(
     string Id, string Title, string OwnTitle, string Project, string Folder, string? Parent,
-    Status Status, bool IsMain, bool IsArchived, bool HasWorktree, long Order, long Created, long LastEnd, long LastSeen);
+    Status Status, bool IsBlocked, bool IsMain, bool IsArchived, bool HasWorktree, long Order, long Created, long LastEnd, long LastSeen);
 
 /// <summary>Reads the chats from the records the Claude app keeps. Never writes to them.</summary>
 public sealed class ChatSource
 {
     private sealed record Row(
         string Id, string Title, string Folder, string? Parent, long Asked, long Created, long Focused, long Edge,
-        bool IsWorking, string Session, bool IsArchived, bool HasWorktree, bool IsSideChat);
+        bool IsWorking, bool IsBlocked, string Session, bool IsArchived, bool HasWorktree, bool IsSideChat);
 
     private static readonly string Root = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude", "claude-code-sessions");
@@ -38,7 +40,7 @@ public sealed class ChatSource
             chats.Add(new Chat(
                 row.Id, row.Title, row.Title, ProjectOf(row.Folder), row.Folder, row.Parent,
                 isArchive ? Status.Idle : StatusOf(row, live),
-                false, row.IsArchived, row.HasWorktree, row.Asked, row.Created, row.Edge, row.Focused));
+                row.IsBlocked, false, row.IsArchived, row.HasWorktree, row.Asked, row.Created, row.Edge, row.Focused));
         }
 
         return [.. chats.OrderByDescending(chat => chat.Order)];
@@ -56,13 +58,59 @@ public sealed class ChatSource
                 Title = my.Names.GetValueOrDefault(chat.Id) ?? chat.OwnTitle,
                 IsMain = main.Contains(chat.Id),
                 LastSeen = Math.Max(chat.LastSeen, pressed),
-                // The app's own mark is a few seconds behind a press made here.
-                Status = chat.Status == Status.Finished && pressed > chat.LastEnd ? Status.Idle : chat.Status,
+                Status = StatusFor(chat, my, pressed),
             };
         })];
     }
 
-    private static Status StatusOf(Row row, Dictionary<string, string>? live)
+    private static Status StatusFor(Chat chat, Store.Data my, long pressed)
+    {
+        // The app's own mark is a few seconds behind a press made here.
+        var isSeen = pressed > chat.LastEnd;
+        var status = chat.Status switch
+        {
+            Status.Finished when isSeen => Status.Idle,
+            // A question in the middle of a turn stays news until the person leaves the chat.
+            Status.Asks when (chat.IsBlocked ? isSeen : my.Left.Contains(chat.Id)) => Status.Waiting,
+            var other => other,
+        };
+        var isDropped = chat.IsBlocked && chat.LastEnd < my.WaitingFrom || my.Dropped.GetValueOrDefault(chat.Id) > chat.LastEnd;
+        return status == Status.Waiting && isDropped ? Status.Idle : status;
+    }
+
+    /// <summary>Notes the chats the person left without answering their question.</summary>
+    /// <param name="chats">As read from the app, without the person's own marks.</param>
+    /// <param name="open">The chat that was open at the last look, and the one that is open now.</param>
+    /// <returns>Whether anything changed.</returns>
+    public static bool NoteLeft(IEnumerable<Chat> chats, Store.Data my, (string? Before, string? Now) open)
+    {
+        var isChanged = false;
+        foreach (var chat in chats)
+        {
+            var isAsking = chat.Status == Status.Asks && !chat.IsBlocked;
+            if (!isAsking) isChanged |= my.Left.Remove(chat.Id);
+            else if (chat.Id == open.Before && chat.Id != open.Now) isChanged |= Leave(chat.Id, my);
+        }
+
+        return isChanged;
+    }
+
+    /// <summary>A turn may ask more than once, so what was dropped before says nothing of this question.</summary>
+    public static bool Leave(string id, Store.Data my)
+    {
+        if (!my.Left.Add(id)) return false;
+        my.Dropped.Remove(id);
+        return true;
+    }
+
+    private static Status StatusOf(Row row, Dictionary<string, string>? live) => MarkOf(row, live) switch
+    {
+        Status.Finished when row.IsBlocked => Status.Asks,
+        Status.Idle when row.IsBlocked => Status.Waiting,
+        var other => other,
+    };
+
+    private static Status MarkOf(Row row, Dictionary<string, string>? live)
     {
         // The app drops old marks by itself, so a chat unread for weeks doesn't count as news.
         var isRecent = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - row.Edge < NewsFor.TotalMilliseconds;
@@ -132,8 +180,17 @@ public sealed class ChatSource
             id, title == "" ? "Без названия" : title, folder, parent,
             Number(one, "latestUserFrameAt") is > 0 and var asked ? asked : Number(one, "lastActivityAt"),
             Number(one, "createdAt"), Number(one, "lastFocusedAt"), Number(one, "lastTurnEdgeAt"),
-            isWorking, Text(one, "cliSessionId"), isArchived, Text(one, "worktreePath") != "", isSideChat);
+            isWorking, IsBlockedIn(one), Text(one, "cliSessionId"), isArchived, Text(one, "worktreePath") != "", isSideChat);
     }
+
+    /// <summary>
+    /// After each turn the app sums it up and says whether the chat is stuck without the person.
+    /// It drops the summary as soon as they answer.
+    /// </summary>
+    private static bool IsBlockedIn(JsonElement one) =>
+        one.TryGetProperty("postTurnSummary", out var summary) && summary.ValueKind == JsonValueKind.Object
+        && Text(summary, "status_category") == "blocked"
+        && Text(one, "postTurnSummaryFor") == Text(one, "lastAssistantUuid");
 
     /// <summary>The app's own marks, sent by the chat-feed plugin; null when they are old.</summary>
     private static Dictionary<string, string>? ReadLive()

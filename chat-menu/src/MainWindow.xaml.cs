@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     // As read from the app, and the same with the person's own marks on.
     private List<Chat> _read = [], _chats = [];
+    private string? _open;
     // Just archived or restored: off the list at once, until the app catches up.
     private readonly Dictionary<string, DateTime> _gone = [];
     private string? _editing;
@@ -41,6 +42,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // Keeps the date the waiting questions count from.
+        _store.Save();
         _dock = new Dock(this);
         _top = new Pane(TopScroller, TopList, Hold, Reorder);
         _rest = new Pane(Scroller, List, Hold, Reorder);
@@ -117,6 +120,7 @@ public partial class MainWindow : Window
             // The person may have switched to the archive while this was read.
             if (isArchive != _isArchive) return;
             _read = chats;
+            NoteLeft();
             Personalize();
         }
         catch (Exception error)
@@ -127,6 +131,15 @@ public partial class MainWindow : Window
         {
             _isLoading = false;
         }
+    }
+
+    /// <summary>A question left without an answer goes from the finished ones to those that wait.</summary>
+    private void NoteLeft()
+    {
+        if (_isArchive) return;
+        var before = _open;
+        _open = _read.MaxBy(chat => Math.Max(chat.LastSeen, My.Seen.GetValueOrDefault(chat.Id)))?.Id;
+        if (ChatSource.NoteLeft(_read, My, (before, _open))) _store.Save();
     }
 
     /// <summary>A press on a row leaves the keyboard with Claude: taking it for a moment made both windows blink.</summary>
@@ -301,8 +314,8 @@ public partial class MainWindow : Window
     /// <summary>A finished chat, once opened, goes back to its project: shows where that is.</summary>
     private void Reveal(Chat chat)
     {
-        // One that still waits for an answer stays at the top.
-        if (_top.Items.Any(item => item.Key == chat.Id)) return;
+        // One that still waits for an answer stays at the top, even if its section is closed.
+        if (_chats.Any(one => one.Id == chat.Id && one.Status != Status.Idle)) return;
         var group = Rows.GroupOf(chat, My.Grouping);
         if (My.Closed.Contains(group)) Change(() => My.Closed.Remove(group));
         _rest.ScrollTo(chat.Id);
@@ -513,12 +526,19 @@ public partial class MainWindow : Window
     private void MarkRead(ChatRow? row)
     {
         if (row is null) return;
+        if (row.Chat.Status == Status.Waiting)
+        {
+            Change(() => My.Dropped[row.Id] = Now());
+            return;
+        }
+
         var isRead = Rows.IsNews(row.Chat);
         _asks.Send(isRead ? Asks.Read : Asks.Unread, row.Id);
         Change(() =>
         {
-            if (isRead) My.Seen[row.Id] = Now();
-            else My.Seen.Remove(row.Id);
+            if (!isRead) My.Seen.Remove(row.Id);
+            else if (row.Chat is { Status: Status.Asks, IsBlocked: false }) ChatSource.Leave(row.Id, My);
+            else My.Seen[row.Id] = Now();
         });
     }
 

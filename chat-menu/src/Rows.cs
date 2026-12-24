@@ -38,12 +38,13 @@ public sealed record ChatRow(
     public Thickness Indent => new(Depth * 16, 0, 0, 0);
     public string Star => Chat.IsMain ? "\uE735" : "\uE734";
     public string StarTip => Chat.IsMain ? "Убрать из основных" : "В основные";
-    public string ReadTip => Rows.IsNews(Chat) ? "Отметить просмотренным" : "Отметить непросмотренным";
+    public string ReadTip => Chat.Status == Status.Waiting ? "Больше не ждёт ответа"
+        : Rows.IsNews(Chat) ? "Отметить просмотренным" : "Отметить непросмотренным";
     public string ArchiveTip => Chat.IsArchived ? "Вернуть из архива" : "В архив";
     public string StatusName => Chat.Status.ToString();
     public string Tip => $"{Chat.Title}\n{Chat.Project} · {Chat.Status switch
     {
-        Status.Asks => "ждёт твоего ответа",
+        Status.Asks or Status.Waiting => "ждёт твоего ответа",
         Status.Failed => "ошибка",
         Status.Finished => "закончил",
         Status.Working => "работает",
@@ -79,16 +80,10 @@ public static class Rows
         // What needs the person comes first, then what is under way, then the rest.
         var news = found.Where(IsNews)
             .OrderByDescending(chat => chat.Status == Status.Asks).ThenByDescending(chat => chat.LastEnd).ToList();
-        if (news.Count > 0)
-        {
-            top.Add(new Header("news", "Закончили", true));
-            // The project with the latest news stands first, so there is nothing to drag here.
-            foreach (var project in ByFolder(news, []))
-            {
-                top.Add(new Header("news:" + project.Key, project.First().Project, false, Folder: FolderOf(project)));
-                top.AddRange(Nest(project).Select(one => Row(one.Chat, 1 + one.Depth, "")));
-            }
-        }
+        AddLatest("news", "Закончили", news, false);
+        // Seen, but the chat can't go on until the person answers.
+        AddLatest("waiting", "Ждут ответа",
+            found.Where(chat => chat.Status == Status.Waiting).OrderByDescending(chat => chat.LastEnd).ToList(), true);
 
         var working = found.Where(chat => chat.Status == Status.Working).ToList();
         if (working.Count > 0)
@@ -137,6 +132,19 @@ public static class Rows
         }
 
         return (top, items);
+
+        void AddLatest(string key, string name, List<Chat> chats, bool canClose)
+        {
+            if (chats.Count == 0) return;
+            var isOpen = !canClose || IsOpen(key);
+            top.Add(new Header(key, name, true, isOpen, canClose));
+            // The project with the latest chat stands first, so there is nothing to drag here.
+            foreach (var project in isOpen ? ByFolder(chats, []) : [])
+            {
+                top.Add(new Header($"{key}:{project.Key}", project.First().Project, false, Folder: FolderOf(project)));
+                top.AddRange(Nest(project).Select(one => Row(one.Chat, 1 + one.Depth, "")));
+            }
+        }
 
         // A section whose project is being dragged shows only the names.
         bool IsFolded(string section) => view.Held?.StartsWith(section) == true;
