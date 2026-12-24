@@ -35,13 +35,15 @@ public sealed class ChatSource
     {
         var live = ReadLive();
         var chats = new List<Chat>();
-        foreach (var file in CurrentFiles())
+        var rows = CurrentFiles().Select(ReadCached).OfType<Row>().ToList();
+        // What a side chat waits for is marked on the chat it belongs to.
+        var withSide = rows.Where(row => row.IsSideChat && !row.IsArchived).Select(row => row.Parent).ToHashSet();
+        foreach (var row in rows)
         {
-            var row = ReadCached(file);
-            if (row is null || row.IsSideChat || row.IsArchived != isArchive) continue;
+            if (row.IsSideChat || row.IsArchived != isArchive) continue;
             chats.Add(new Chat(
                 row.Id, row.Title, row.Title, ProjectOf(row.Folder), row.Folder, row.Parent,
-                isArchive ? Status.Idle : StatusOf(row, live),
+                isArchive ? Status.Idle : StatusOf(row, live, withSide.Contains(row.Id)),
                 row.IsBlocked, false, row.IsArchived, row.HasWorktree, row.Asked, row.Created, row.Edge, row.Focused));
         }
 
@@ -105,21 +107,23 @@ public sealed class ChatSource
         return true;
     }
 
-    private static Status StatusOf(Row row, Dictionary<string, string>? live) => MarkOf(row, live) switch
+    private static Status StatusOf(Row row, Dictionary<string, string>? live, bool hasSide) => MarkOf(row, live, hasSide) switch
     {
         Status.Finished when row.IsBlocked => Status.Asks,
         Status.Idle when row.IsBlocked => Status.Waiting,
         var other => other,
     };
 
-    private static Status MarkOf(Row row, Dictionary<string, string>? live)
+    private static Status MarkOf(Row row, Dictionary<string, string>? live, bool hasSide)
     {
         // The app drops old marks by itself, so a chat unread for weeks doesn't count as news.
         var isRecent = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - row.Edge < NewsFor.TotalMilliseconds;
         var isUnread = row.Edge > row.Focused && isRecent;
         return live?.GetValueOrDefault(row.Id) switch
         {
-            "needs_input" => Status.Asks,
+            "needs_input" when hasSide || Talk.HasHangingCall(row.Session) => Status.Asks,
+            // The app sometimes keeps this mark on a chat that waits for nobody.
+            "needs_input" => row.IsWorking ? Status.Working : isUnread ? Status.Finished : Status.Idle,
             "failed" => Status.Failed,
             "working" => Status.Working,
             "unread" => Status.Finished,
@@ -198,7 +202,7 @@ public sealed class ChatSource
     private static bool HasQuestion(JsonElement one) =>
         one.TryGetProperty("turnWrapUp", out var end) && end.ValueKind == JsonValueKind.Object
         && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Number(one, "lastTurnEdgeAt") < QuestionFor.TotalMilliseconds
-        && Question.IsAskedIn(Text(one, "cliSessionId"));
+        && Talk.EndsWithQuestion(Text(one, "cliSessionId"));
 
     /// <summary>The app's own marks, sent by the chat-feed plugin; null when they are old.</summary>
     private static Dictionary<string, string>? ReadLive()
