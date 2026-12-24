@@ -1,0 +1,9 @@
+{
+  "name": "chat-mods",
+  "owner": { "name": "local" },
+  "plugins": [
+    { "name": "chat-feed", "source": "./plugins/chat-feed" },
+    { "name": "chat-panel", "source": "./plugins/chat-panel" },
+    { "name": "finished-on-top", "source": "./plugins/finished-on-top" }
+  ]
+}

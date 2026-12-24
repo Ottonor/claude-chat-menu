@@ -1,0 +1,14 @@
+# Сборка
+bin/
+obj/
+/chat-menu/app/
+/chat-menu/next/
+
+# Личное: выбранные чаты, их имена, тариф, почта
+/chat-menu/data/
+
+# Служебное
+.omc/
+.claude/settings.local.json
+.vs/
+*.user

@@ -1,0 +1,96 @@
+<Application x:Class="ChatMenu.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Startup="OnStartup">
+  <Application.Resources>
+    <!-- Pop-ups live outside the window, so their look has to be here. -->
+    <Style TargetType="ContextMenu">
+      <Setter Property="OverridesDefaultStyle" Value="True"/>
+      <Setter Property="HasDropShadow" Value="False"/>
+      <Setter Property="FontFamily" Value="Segoe UI"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ContextMenu">
+            <Border Margin="12" Padding="5" MinWidth="210" CornerRadius="11" Background="{DynamicResource Popup}"
+                    BorderBrush="{DynamicResource PopupLine}" BorderThickness="1">
+              <Border.Effect>
+                <DropShadowEffect BlurRadius="14" ShadowDepth="3" Direction="270" Opacity="0.35"/>
+              </Border.Effect>
+              <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="MenuItem">
+      <Setter Property="OverridesDefaultStyle" Value="True"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="MenuItem">
+            <Border x:Name="Body" Background="Transparent" CornerRadius="7" Padding="10,6" Cursor="Hand">
+              <DockPanel>
+                <TextBlock x:Name="Check" DockPanel.Dock="Right" Text="&#xE73E;" FontSize="12" Margin="18,1,0,0" Visibility="Collapsed"
+                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center"/>
+                <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding InputGestureText}" FontSize="12" Margin="24,1,0,0"
+                           Foreground="{DynamicResource Soft}" VerticalAlignment="Center"/>
+                <ContentPresenter x:Name="Sign" DockPanel.Dock="Left" ContentSource="Icon" Width="20" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                <ContentPresenter x:Name="Words" ContentSource="Header" VerticalAlignment="Center"/>
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Icon" Value="{x:Null}">
+                <Setter TargetName="Sign" Property="Visibility" Value="Collapsed"/>
+              </Trigger>
+              <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="Body" Property="Background" Value="{DynamicResource PopupHover}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <!-- A disabled item is a small title over its group. -->
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource Soft}"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter TargetName="Body" Property="Padding" Value="10,5,10,3"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">
+      <Setter Property="OverridesDefaultStyle" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Separator">
+            <Border Height="1" Margin="10,5" Background="{DynamicResource PopupLine}"/>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ToolTip">
+      <Setter Property="OverridesDefaultStyle" Value="True"/>
+      <Setter Property="HasDropShadow" Value="False"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="FontFamily" Value="Segoe UI"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToolTip">
+            <Border Padding="10,7" MaxWidth="340" CornerRadius="8" Background="{DynamicResource Popup}"
+                    BorderBrush="{DynamicResource PopupLine}" BorderThickness="1">
+              <ContentPresenter>
+                <ContentPresenter.Resources>
+                  <Style TargetType="TextBlock">
+                    <Setter Property="TextWrapping" Value="Wrap"/>
+                  </Style>
+                </ContentPresenter.Resources>
+              </ContentPresenter>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Application.Resources>
+</Application>

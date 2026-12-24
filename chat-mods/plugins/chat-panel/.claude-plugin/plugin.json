@@ -1,0 +1,6 @@
+{
+  "name": "chat-panel",
+  "version": "0.3.1",
+  "description": "A pane listing your desktop chats by status, with a Main / All switch and your own picks under Main",
+  "types": "./types/index.d.ts"
+}

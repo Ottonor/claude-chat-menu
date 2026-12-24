@@ -1,0 +1,176 @@
+using System.IO;
+using System.Text.Json;
+
+namespace ChatMenu;
+
+public enum Status { Asks, Failed, Finished, Working, Idle }
+
+/// <param name="Order">When the person last wrote there. A chat's own work never moves it in the list.</param>
+public sealed record Chat(
+    string Id, string Title, string OwnTitle, string Project, string Folder, string? Parent,
+    Status Status, bool IsMain, bool IsArchived, bool HasWorktree, long Order, long Created, long LastEnd, long LastSeen);
+
+/// <summary>Reads the chats from the records the Claude app keeps. Never writes to them.</summary>
+public sealed class ChatSource
+{
+    private sealed record Row(
+        string Id, string Title, string Folder, string? Parent, long Asked, long Created, long Focused, long Edge,
+        bool IsWorking, string Session, bool IsArchived, bool HasWorktree, bool IsSideChat);
+
+    private static readonly string Root = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude", "claude-code-sessions");
+    private static readonly string Live = Path.Combine(Store.Folder, "live.json");
+    private static readonly TimeSpan LiveFor = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan NewsFor = TimeSpan.FromDays(7);
+
+    private readonly Dictionary<string, (DateTime Time, Row? Row)> _cache = [];
+
+    /// <summary>The chats as the app has them. Slow enough to belong off the window's thread.</summary>
+    /// <param name="isArchive">The archived chats instead of the live ones.</param>
+    public List<Chat> Load(bool isArchive = false)
+    {
+        var live = ReadLive();
+        var chats = new List<Chat>();
+        foreach (var file in CurrentFiles())
+        {
+            var row = ReadCached(file);
+            if (row is null || row.IsSideChat || row.IsArchived != isArchive) continue;
+            chats.Add(new Chat(
+                row.Id, row.Title, row.Title, ProjectOf(row.Folder), row.Folder, row.Parent,
+                isArchive ? Status.Idle : StatusOf(row, live),
+                false, row.IsArchived, row.HasWorktree, row.Asked, row.Created, row.Edge, row.Focused));
+        }
+
+        return [.. chats.OrderByDescending(chat => chat.Order)];
+    }
+
+    /// <summary>Lays the person's own marks over the chats. Needs no disk, so a press shows at once.</summary>
+    public static List<Chat> Personal(IEnumerable<Chat> chats, Store.Data my)
+    {
+        var main = my.Main.ToHashSet();
+        return [.. chats.Select(chat =>
+        {
+            var pressed = my.Seen.GetValueOrDefault(chat.Id);
+            return chat with
+            {
+                Title = my.Names.GetValueOrDefault(chat.Id) ?? chat.OwnTitle,
+                IsMain = main.Contains(chat.Id),
+                LastSeen = Math.Max(chat.LastSeen, pressed),
+                // The app's own mark is a few seconds behind a press made here.
+                Status = chat.Status == Status.Finished && pressed > chat.LastEnd ? Status.Idle : chat.Status,
+            };
+        })];
+    }
+
+    private static Status StatusOf(Row row, Dictionary<string, string>? live)
+    {
+        // The app drops old marks by itself, so a chat unread for weeks doesn't count as news.
+        var isRecent = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - row.Edge < NewsFor.TotalMilliseconds;
+        var isUnread = row.Edge > row.Focused && isRecent;
+        return live?.GetValueOrDefault(row.Id) switch
+        {
+            "needs_input" => Status.Asks,
+            "failed" => Status.Failed,
+            "working" => Status.Working,
+            "unread" => Status.Finished,
+            "idle" => Status.Idle,
+            // The marks cover the latest chats, so one without a mark is an old one, or was made a second ago.
+            _ when live is not null => row.IsWorking ? Status.Working : Status.Idle,
+            _ => row.IsWorking || Background.IsRunning(row.Session, row.Edge) ? Status.Working : isUnread ? Status.Finished : Status.Idle,
+        };
+    }
+
+    /// <summary>One folder per account: the one written last is the account in use.</summary>
+    private string[] CurrentFiles()
+    {
+        if (!Directory.Exists(Root)) return [];
+
+        return Directory.EnumerateFiles(Root, "local_*.json", SearchOption.AllDirectories)
+            .GroupBy(file => Path.GetDirectoryName(file))
+            .Select(group => group.ToArray())
+            .OrderByDescending(files => files.Max(File.GetLastWriteTimeUtc))
+            // A folder with nothing real in it came by for a moment once, and took the whole list away.
+            .FirstOrDefault(files => files.Any(file => ReadCached(file) is not null)) ?? [];
+    }
+
+    private Row? ReadCached(string file)
+    {
+        var time = File.GetLastWriteTimeUtc(file);
+        if (_cache.TryGetValue(file, out var known) && known.Time == time) return known.Row;
+        try
+        {
+            var row = Read(file);
+            _cache[file] = (time, row);
+            return row;
+        }
+        // The app may be writing it right now: keep the last good one, retry next time.
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return known.Row;
+        }
+    }
+
+    private static Row? Read(string file)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var json = JsonDocument.Parse(stream);
+        var one = json.RootElement;
+        var id = Text(one, "sessionId");
+        if (!Links.IsChatId(id)) return null;
+
+        var isArchived = one.TryGetProperty("isArchived", out var archived) && archived.ValueKind == JsonValueKind.True;
+        var isSideChat = one.TryGetProperty("btwLoweredFrom", out var side) && side.ValueKind != JsonValueKind.Null;
+        var parent = one.TryGetProperty("spawnedFrom", out var from1) && from1.ValueKind == JsonValueKind.Object ? Text(from1, "sessionId") : null;
+        // A crash can leave a turn "open" for good, so an old one doesn't count.
+        var isWorking = Number(one, "turnOpenAt") > 0
+            && DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < TimeSpan.FromHours(2);
+
+        var title = Text(one, "title");
+        var folder = Text(one, "originCwd") is { Length: > 0 } from ? from : Text(one, "cwd");
+        if (title == "" && folder == "") return null;
+        return new Row(
+            id, title == "" ? "Без названия" : title, folder, parent,
+            Number(one, "latestUserFrameAt") is > 0 and var asked ? asked : Number(one, "lastActivityAt"),
+            Number(one, "createdAt"), Number(one, "lastFocusedAt"), Number(one, "lastTurnEdgeAt"),
+            isWorking, Text(one, "cliSessionId"), isArchived, Text(one, "worktreePath") != "", isSideChat);
+    }
+
+    /// <summary>The app's own marks, sent by the chat-feed plugin; null when they are old.</summary>
+    private static Dictionary<string, string>? ReadLive()
+    {
+        try
+        {
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(Live) > LiveFor) return null;
+            // Shared fully: an ordinary read would make the plugin's next write fail.
+            using var stream = new FileStream(Live, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return JsonSerializer.Deserialize<Dictionary<string, string>>(stream);
+        }
+        catch (Exception error) when (error is IOException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The app makes a folder of its own for each chat started without one.</summary>
+    public static bool IsScratch(string folder) => folder.Contains(@"\scratch-workspaces\", StringComparison.OrdinalIgnoreCase);
+
+    private static string ProjectOf(string folder) =>
+        IsScratch(folder) ? "Без проекта" : Path.GetFileName(folder.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : "Без проекта";
+
+    private static string Text(JsonElement one, string name) =>
+        one.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
+
+    private static long Number(JsonElement one, string name) =>
+        one.TryGetProperty(name, out var value) && value.TryGetInt64Safe(out var number) ? number : 0;
+}
+
+internal static class JsonExtensions
+{
+    public static bool TryGetInt64Safe(this JsonElement value, out long number)
+    {
+        number = 0;
+        if (value.ValueKind != JsonValueKind.Number) return false;
+        number = (long)value.GetDouble();
+        return true;
+    }
+}

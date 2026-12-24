@@ -1,0 +1,96 @@
+using System.IO;
+using System.Text.Json;
+
+namespace ChatMenu;
+
+/// <summary>What the person set in the menu: picks, own names, size. Kept beside the program.</summary>
+public sealed class Store
+{
+    public sealed class Data
+    {
+        public List<string> Main { get; set; } = [];
+        public Dictionary<string, string> Names { get; set; } = [];
+        public Dictionary<string, long> Seen { get; set; } = [];
+        public List<string> Closed { get; set; } = [];
+        public bool IsAll { get; set; }
+        /// <summary>Folders in the person's own order; empty until they drag one.</summary>
+        public List<string> Projects { get; set; } = [];
+        /// <summary>The same for the projects under "Работают": the two orders don't depend on each other.</summary>
+        public List<string> WorkingProjects { get; set; } = [];
+        public Grouping Grouping { get; set; }
+        public Sorting Sorting { get; set; }
+        public bool IsNarrow { get; set; }
+        public double Width { get; set; } = 300;
+        /// <summary>How tall the upper part is; 0 until the person moves the line, and it then fits what it holds.</summary>
+        public double TopHeight { get; set; }
+        /// <summary>The name at the bottom, as the Claude app shows it.</summary>
+        public string Name { get; set; } = "Claude";
+        /// <summary>The first line of the account menu; empty for the name instead.</summary>
+        public string Mail { get; set; } = "";
+    }
+
+    public static readonly string Folder = FindFolder();
+    private static readonly string FilePath = Path.Combine(Folder, "menu.json");
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    private Task _saving = Task.CompletedTask;
+
+    public Data Value { get; }
+
+    public Store()
+    {
+        Directory.CreateDirectory(Folder);
+        Value = Read();
+    }
+
+    /// <summary>Writes in the background, one after another, so a press never waits for the disk.</summary>
+    public void Save()
+    {
+        var text = JsonSerializer.Serialize(Value, Options);
+        _saving = _saving.ContinueWith(_ =>
+        {
+            try
+            {
+                // Through a second file, so a crash midway never loses the picks.
+                var next = FilePath + ".new";
+                File.WriteAllText(next, text);
+                File.Move(next, FilePath, true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Log(error);
+            }
+        }, TaskScheduler.Default);
+    }
+
+    public void Finish() => _saving.Wait(TimeSpan.FromSeconds(3));
+
+    public static void Log(Exception error)
+    {
+        try { File.AppendAllText(Path.Combine(Folder, "errors.log"), $"{DateTime.Now:s} {error}\n"); }
+        catch (IOException) { }
+    }
+
+    private static Data Read()
+    {
+        if (!File.Exists(FilePath)) return new Data();
+        try
+        {
+            return JsonSerializer.Deserialize<Data>(File.ReadAllText(FilePath)) ?? new Data();
+        }
+        catch (JsonException error)
+        {
+            Log(error);
+            File.Copy(FilePath, FilePath + ".broken", true);
+            return new Data();
+        }
+    }
+
+    // The program sits in chat-menu/app, its data in chat-menu/data.
+    private static string FindFolder() =>
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "data"));
+}
