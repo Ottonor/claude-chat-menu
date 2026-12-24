@@ -52,6 +52,14 @@ public sealed class Asks
         File.Delete(Path.Combine(Folder, HideFile));
     }
 
+    // The app answers other programs in English and at length; these are the answers a person really gets.
+    private static string Explain(string text) =>
+        text.Contains("was not archived") && text.Contains("pinned or in use")
+            ? "Чат остался: он открыт в Claude, закреплён или выполняет команду. Открой другой чат и отправь этот в архив ещё раз."
+            : text.Contains("still working")
+                ? "Чат остался: он ещё работает. Дождись конца и отправь его в архив ещё раз."
+                : "Claude не разрешил: " + text;
+
     /// <summary>What went wrong since the last look, in words for the person.</summary>
     public string? TakeProblem()
     {
@@ -66,7 +74,7 @@ public sealed class Asks
                 continue;
             }
 
-            return "Claude не разрешил: " + text;
+            return Explain(text);
         }
 
         if (_hideAgain is { } time && DateTime.UtcNow > time)
