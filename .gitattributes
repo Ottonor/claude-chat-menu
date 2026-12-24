@@ -1,0 +1,2 @@
+# Git hooks do not start with Windows line ends.
+/tools/git-hooks/* text eol=lf

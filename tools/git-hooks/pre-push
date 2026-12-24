@@ -1,0 +1,251 @@
+#!/usr/bin/env perl
+# Stops a push that would put keys, personal data or files that don't belong here on GitHub.
+# Looks at every commit about to leave, not only at the final files: a secret removed by
+# a later commit is still public in the history. Anything unclear also stops the push.
+use strict;
+use warnings;
+use utf8;
+use Encode qw(decode);
+use File::Find;
+use JSON::PP;
+
+binmode STDERR, ':utf8';
+$SIG{__DIE__} = sub { print STDERR "Отправка остановлена: проверка не доработала: $_[0]"; exit 1 };
+
+# The person's own Git settings and replaced objects must not change what is seen here.
+$ENV{GIT_NO_REPLACE_OBJECTS} = 1;
+my @plain = map { ('-c', $_) } qw(core.quotepath=off log.showRoot=true log.showSignature=false i18n.logOutputEncoding=UTF-8
+    diff.noprefix=false diff.mnemonicPrefix=false diff.submodule=short);
+
+my $zero   = qr/^0+$/;
+my $max_kb = 1024;
+
+# What a secret looks like, whoever it belongs to.
+my @secrets = (
+    [ 'закрытый ключ',        qr/-----BEGIN [A-Z ]*PRIVATE KEY/ ],
+    [ 'ключ Anthropic',       qr/sk-ant-[\w-]{10,}/ ],
+    [ 'ключ sk-…',            qr/\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/ ],
+    [ 'токен GitHub',         qr/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})/ ],
+    [ 'ключ AWS',             qr/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/ ],
+    [ 'ключ Google',          qr/\bAIza[\w-]{30,}/ ],
+    [ 'токен Slack',          qr/\bxox[abeoprs]-[\w-]{10,}/ ],
+    [ 'токен JWT',            qr/\beyJ[\w-]{10,}\.eyJ[\w-]{10,}/ ],
+    [ 'пароль в ссылке',      qr{\b[a-z][a-z0-9+.-]*://[^\s/:@"'<>]+:[^\s/@"'<>\$\{]{3,}@}i ],
+);
+
+# These can be ordinary words, so a line in push-allow lets the exact find through.
+my $name    = qr/(?:password|passwd|pwd|secret|token|api[_-]?key)["']?\s*[:=]\s*/i;
+my @guesses = (
+    [ 'пароль или ключ', qr/$name[\@\$]{0,2}["']([^"'\s]{8,})["']/ ],
+    [ 'пароль или ключ', qr/$name(?=[^\s;"']*[A-Za-z])(?=[^\s;"']*\d)([^\s;,"'\$\{<(\[.]{8,}+)(?![.(\[])/ ],
+    [ 'id чата',         qr/\b(local_(?!0{8})[0-9a-f]{8}-[0-9a-f]{4})/i ],
+    [ 'почта',           qr/([\w.%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/ ],
+);
+my $home    = qr{(?<![a-z])[a-z]:/users/(?!(?:public|default|you|name|username|user|\.+)(?![^/\s"'<>|]))([^/\s"'<>|%\$\{*?]+)};
+my $no_mail = qr/^(?:[^@]+@(?:users\.noreply\.github\.com|(?:[\w-]+\.)*(?:example\.(?:com|org|net)|contoso\.com))|noreply@(?:anthropic|github)\.com|git@[\w.-]+)$|\.(?:png|jpe?g|gif|svg|webp|ico)$/i;
+my $sample  = qr/^(?:your|my)[_-]|example|placeholder|x{4}|\*{3}|\.{3}|\$[\{(]|\{\w+\}|^<.*>$/i;
+
+my @bad_paths = (
+    [ 'личные данные меню',   qr{^chat-menu/data/}i ],
+    [ 'сборка',               qr{(?:^|/)(?:bin|obj)/|^chat-menu/(?:app|next)\w*/}i ],
+    [ 'служебная папка',      qr{(?:^|/)(?:\.omc|\.vs)/|(?:^|/)settings\.local\.json$}i ],
+    [ 'файл с ключами',       qr{(?:^|/)(?:\.env(?!\.example$)[^/]*|id_(?:rsa|ed25519|ecdsa)|\.?credentials[^/]*|[^/]+\.(?:pem|key|pfx|p12|kdbx))$}i ],
+    [ 'журнал или копия',     qr{\.(?:log|bak|broken|dmp|sqlite3?|db)$|(?:^|/)feed-error\.txt$}i ],
+    [ 'программа или архив',  qr{\.(?:exe|dll|pdb|msi|zip|7z|rar|gz|bat|cmd|scr|lnk)$}i ],
+);
+
+my $root = git_line(qw(rev-parse --show-toplevel));
+# A linked worktree has no private data of its own: that lies in the main folder.
+(my $main = git_line(qw(rev-parse --path-format=absolute --git-common-dir))) =~ s{/\.git/?$}{};
+my %found;
+my %allowed;
+if (-f (my $file = git_line(qw(rev-parse --git-path info/push-allow)))) {
+    $allowed{lc $_} = 1 for grep { length } split /\r?\n/, read_file($file);
+}
+my @words = private_words();
+
+# Only what this very remote already has is skipped; another one may be private.
+my $to    = $ARGV[0] // '';
+my @known = grep({ $_ eq $to } split /\n/, git_all('remote')) ? ('--not', "--remotes=$to") : ();
+
+while (my $ref = <STDIN>) {
+    my ($local_ref, $local, $remote_ref, $remote) = split ' ', decode_loose($ref);
+    die "непонятная строка от Git\n" unless defined $remote;
+    if ($local =~ $zero) {
+        found('удаление на GitHub', $remote_ref);
+        next;
+    }
+    my @range = ($local, @known);
+    if ($remote !~ $zero) {
+        if (system('git', 'merge-base', '--is-ancestor', $remote, $local) != 0) {
+            found('на GitHub есть то, чего нет здесь (нужен git pull) или история переписана', $remote_ref);
+            next;
+        }
+        @range = ($local, '--not', $remote);
+    }
+    check_text($remote_ref, 'имя ветки');
+    check_text(decode_loose(git_all('cat-file', '-p', $local)), 'подпись метки')
+        if git_line('cat-file', '-t', $local) eq 'tag';
+    check_commits(@range);
+}
+
+exit 0 unless %found;
+print STDERR "\nОтправка на GitHub остановлена. Найдено:\n\n";
+print STDERR "  $_\n" for sort keys %found;
+print STDERR "\nСами находки здесь не показаны, чтобы не попасть в журналы.\n",
+    "Убрать их нужно из самих коммитов: следующий коммит из истории ничего не удалит.\n",
+    "Если ключ уже был на GitHub, его надо отозвать. Правила: README, «Перед отправкой на GitHub».\n\n";
+exit 1;
+
+sub check_commits {
+    my @range = @_;
+
+    # Who and what the commits say.
+    for my $commit (split /\x01/, decode_loose(git_all('log', '--format=%x01%h%n%an <%ae>%n%cn <%ce>%n%B', @range))) {
+        my ($id, $said) = split /\n/, $commit, 2;
+        check_text($said, "описание или автор коммита $id") if defined $said;
+    }
+
+    # Names of every file touched, also of those moved without a change.
+    for my $path (split /\0/, decode_loose(git_all('log', '--diff-merges=separate', '-z', '--no-renames', '--name-only', '--diff-filter=d', '--format=', @range))) {
+        $path =~ s/^\n+//;
+        next if $path eq '';
+        $path =~ $_->[1] and found($_->[0], $path) for @bad_paths;
+        check_text($path, "имя файла $path");
+    }
+
+    my $objects = git_all('rev-list', '--objects', @range);
+    my @ids = map { (split ' ')[0] } split /\n/, $objects;
+    my %path = map { /^(\S+) (.+)$/ ? ($1, $2) : () } split /\n/, decode_loose($objects);
+    for (map { split /\n/, sizes(splice @ids, 0, 200) } 0 .. $#ids / 200) {
+        my ($id, $type, $size) = split ' ';
+        found("файл больше $max_kb КБ", $path{$id} // $id) if $type eq 'blob' && $size > $max_kb * 1024;
+    }
+
+    # Every added line. --text shows files too that call themselves binary.
+    my ($commit, $path, $line, $is_inside) = ('', '', 0, 0);
+    for my $raw (split /\n/, git_all('log', '-p', '--diff-merges=separate', '-U0', '--text', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--format=%x01%h', @range)) {
+        my $is_text = $raw !~ /\0/;
+        local $_ = eval { local $SIG{__DIE__}; decode('UTF-8', my $copy = $raw, Encode::FB_CROAK) } // do { $is_text = 0; decode_loose($raw) };
+        if    (/^\x01(\w+)/)   { ($commit, $is_inside) = ($1, 0) }
+        elsif (/^diff --git /) { ($path, $is_inside) = ('', 0) }
+        elsif (!$is_inside && m{^\+\+\+ "?(?:b/)?(.*?)"?\t?$}) { $path = $1 }
+        elsif (/^@@ \S+ \+(\d+)/) { ($line, $is_inside) = ($1, 1) }
+        elsif ($is_inside && s/^\+//) {
+            # Nothing inside such a file can be read here, so a person has to look at it first.
+            found('не текст в UTF-8, содержимое не проверить', $path) unless $is_text || $allowed{lc $path};
+            check_text($_, "$path:$line, коммит $commit");
+            $line++;
+        }
+    }
+}
+
+sub check_text {
+    my ($text, $where) = @_;
+    $text =~ $_->[1] and found($_->[0], $where) for @secrets;
+    for (@guesses) {
+        my ($what, $like) = @$_;
+        while ($text =~ /$like/g) {
+            my $one = $1;
+            next if $allowed{lc $one};
+            next if $what eq 'почта' && $one =~ $no_mail;
+            next if $what eq 'пароль или ключ' && ($one =~ $sample || $one !~ /\d|[a-z][A-Z]|[^\w-]/);
+            found($what, $where);
+        }
+    }
+
+    my $low = lc $text;
+    # C:\x, C:\\x, C:/x and /c/x are one place.
+    (my $flat = $low) =~ s{[\\/]+}{/}g;
+    $flat =~ s{(?<![\w.])/([a-z])/}{$1:/}g;
+    while ($flat =~ /$home/g) { found('папка пользователя', $where) unless $allowed{$1} }
+    index($_->[0] eq 'папка другого проекта' ? $flat : $low, $_->[1]) >= 0 and found($_->[0], $where) for @words;
+}
+
+sub found { my ($what, $where) = @_; $found{"$what: $where"} = 1 }
+
+# The person's own words, read on this computer only: name, mail, chats, folders of other projects.
+sub private_words {
+    my @list;
+    my $user = decode_loose($ENV{USERNAME} // $ENV{USER} // '');
+    push @list, [ 'имя пользователя Windows', $user ] if length $user >= 4 && $user !~ /^(?:user|admin|administrator|claude|root|runner\w*)$/i;
+
+    if (my ($menu) = grep { -f } map { "$_/chat-menu/data/menu.json" } $main, $root) {
+        (my $text = read_file($menu)) =~ s/^\x{FEFF}//;
+        my $my = JSON::PP->new->decode($text);
+        push @list, [ 'имя из меню', $my->{Name} ] if ($my->{Name} // 'Claude') ne 'Claude';
+        push @list, [ 'почта из меню', $my->{Mail} ] if $my->{Mail};
+        push @list, map { [ 'имя чата', $_ ] } values %{ $my->{Names} // {} };
+        push @list, map { [ 'папка другого проекта', $_ ] } @{ $my->{Projects} // [] };
+    }
+    else {
+        print STDERR "Проверка: chat-menu/data/menu.json не найден, имя и папки из меню не проверены.\n";
+    }
+
+    my $chats = ($ENV{APPDATA} // '') . '/Claude/claude-code-sessions';
+    if (-d $chats) {
+        find({ no_chdir => 1, wanted => sub {
+            return unless m{/local_[^/]+\.json$};
+            my $chat = eval { local $SIG{__DIE__}; read_file($_) };
+            print STDERR "Проверка: один из чатов не прочитан, его название не проверено.\n" unless defined $chat;
+            push @list, [ 'название чата', unescape($1) ] if ($chat // '') =~ /"title"\s*:\s*"((?:[^"\\]|\\.)+)"/;
+        } }, $chats);
+    }
+    else {
+        print STDERR "Проверка: чаты Claude не найдены, их названия не проверены.\n";
+    }
+
+    my (@words, %seen);
+    for (@list) {
+        my ($what, $word) = ($_->[0], lc $_->[1]);
+        if ($what eq 'папка другого проекта') {
+            $word =~ s{[\\/]+}{/}g;
+            next if $word !~ m{^[a-z]:/.*/};
+            next if grep { my $here = lc $_; index("$here/", $word) == 0 || index($word, "$here/") == 0 } $root, $main;
+        }
+        # Short titles are ordinary words: they would stop everything.
+        next if $what =~ /чата$/ && (length $word < 12 || $word !~ /\s/);
+        next if length $word < 4 || $allowed{$word} || $seen{$word}++;
+        push @words, [ $what, $word ];
+    }
+    return @words;
+}
+
+sub unescape {
+    my ($text) = @_;
+    $text =~ s{\\u(d[89ab]\w\w)\\u(d[c-f]\w\w)}{chr(0x10000 + ((hex($1) & 0x3FF) << 10) + (hex($2) & 0x3FF))}gie;
+    $text =~ s{\\(u([0-9a-f]{4})|.)}{defined $2 ? chr hex $2 : $1}gie;
+    return $text;
+}
+
+sub decode_loose { return decode('UTF-8', $_[0]) }
+
+sub read_file {
+    my ($file) = @_;
+    open my $in, '<:raw', $file or die "не читается $file\n";
+    local $/;
+    return decode_loose(<$in> // '');
+}
+
+sub git_all {
+    my @command = @_;
+    open my $out, '-|', 'git', @plain, @command or die "Git не запустился\n";
+    binmode $out;
+    my $text = do { local $/; <$out> } // '';
+    close $out or die "ошибка в git $command[0]\n";
+    return $text;
+}
+
+sub git_line { my $line = decode_loose(git_all(@_)); $line =~ s/\s+$//; return $line }
+
+# In parts: two-way pipes lock up when both sides wait to write.
+sub sizes {
+    require IPC::Open2;
+    my $pid = IPC::Open2::open2(my $out, my $in, 'git', 'cat-file', '--batch-check');
+    print $in "$_\n" for @_;
+    close $in;
+    my $text = do { local $/; <$out> } // '';
+    waitpid $pid, 0;
+    die "ошибка в git cat-file\n" if $?;
+    return $text;
+}
