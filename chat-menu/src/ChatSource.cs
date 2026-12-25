@@ -24,6 +24,7 @@ public sealed class ChatSource
     private static readonly string Live = Path.Combine(Store.Folder, "live.json");
     private static readonly TimeSpan LiveFor = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan NewsFor = TimeSpan.FromDays(7);
+    private static readonly TimeSpan QuietFor = TimeSpan.FromHours(2);
     // Older talks are not opened: reading them all would slow the start.
     private static readonly TimeSpan QuestionFor = TimeSpan.FromDays(30);
 
@@ -123,15 +124,24 @@ public sealed class ChatSource
         {
             "needs_input" when hasSide || Talk.HasHangingCall(row.Session) => Status.Asks,
             // The app sometimes keeps this mark on a chat that waits for nobody.
-            "needs_input" => row.IsWorking ? Status.Working : isUnread ? Status.Finished : Status.Idle,
+            "needs_input" => row.IsWorking ? Status.Working : AtRest(row, isUnread),
             "failed" => Status.Failed,
             "working" => Status.Working,
-            "unread" => Status.Finished,
-            "idle" => Status.Idle,
+            "unread" => AtRest(row, true),
+            "idle" => AtRest(row, false),
             // The marks cover the latest chats, so one without a mark is an old one, or was made a second ago.
             _ when live is not null => row.IsWorking ? Status.Working : Status.Idle,
-            _ => row.IsWorking || Background.IsRunning(row.Session, row.Edge) ? Status.Working : isUnread ? Status.Finished : Status.Idle,
+            _ => row.IsWorking ? Status.Working : AtRest(row, isUnread),
         };
+    }
+
+    /// <summary>The turn is over, but a command may still run behind it. A question to the person comes first.</summary>
+    private static Status AtRest(Row row, bool isUnread)
+    {
+        var sign = row.IsBlocked ? null : Background.LastSign(row.Session, row.Edge);
+        // A server or a stuck command can stay for hours, and must not keep a finished turn out of the news.
+        if (sign is not null && (!isUnread || DateTime.UtcNow - sign < QuietFor)) return Status.Working;
+        return isUnread ? Status.Finished : Status.Idle;
     }
 
     /// <summary>One folder per account: the one written last is the account in use.</summary>
