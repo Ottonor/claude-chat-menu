@@ -44,12 +44,25 @@ public static partial class Links
         if (!TryHand(link)) Start(link);
     }
 
+    private static string ClaudeFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude");
+
+    // The invisible window by which a second Claude finds the first.
+    private static nint FindClaude() => FindWindowEx(-3, 0, "Chrome_MessageWindow", ClaudeFolder);
+
+    /// <summary>The main process of the running Claude, if any.</summary>
+    public static uint? ClaudeId()
+    {
+        var claude = FindClaude();
+        return claude != 0 && GetWindowThreadProcessId(claude, out var id) != 0 ? id : null;
+    }
+
     private static bool TryHand(string link)
     {
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude");
-        var claude = FindWindowEx(-3, 0, "Chrome_MessageWindow", folder);
+        var claude = FindClaude();
         if (claude == 0) return false;
 
+        var folder = ClaudeFolder;
         GetWindowThreadProcessId(claude, out var id);
         AllowSetForegroundWindow(id);
         var text = $"START\0{folder}\0\"Claude.exe\" -- \"{link}\"\0";

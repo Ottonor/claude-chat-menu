@@ -18,6 +18,8 @@ public sealed class Store
         /// <summary>Questions older than this stay out: the first start would bring up every one of the past months.</summary>
         public long WaitingFrom { get; set; }
         public List<string> Closed { get; set; } = [];
+        /// <summary>The run of Claude the menu was closed in: until the next one it doesn't come back by itself.</summary>
+        public string? ClosedWith { get; set; }
         public bool IsAll { get; set; }
         /// <summary>Folders in the person's own order; empty until they drag one.</summary>
         public List<string> Projects { get; set; } = [];

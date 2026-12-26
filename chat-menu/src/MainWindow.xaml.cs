@@ -42,6 +42,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // Open again, so the cross pressed before no longer counts.
+        My.ClosedWith = null;
         // Keeps the date the waiting questions count from.
         _store.Save();
         _dock = new Dock(this);
@@ -813,7 +815,12 @@ public partial class MainWindow : Window
 
     private string? OnScreen() => _chats.MaxBy(chat => chat.LastSeen)?.Id;
 
-    private void OnClose(object sender, RoutedEventArgs e) => Close();
+    private void OnClose(object sender, RoutedEventArgs e)
+    {
+        My.ClosedWith = Launch.Current();
+        _store.Save();
+        Close();
+    }
 
     // The edge follows the pointer; Claude's window moves once, as it is let go.
     private void OnResize(object sender, DragDeltaEventArgs e)

@@ -88,6 +88,18 @@ async function sendLimits($: EngineInterface): Promise<void> {
   }
 }
 
+/** Opens the menu if it is missing. The program itself knows when not to: see Launch.cs. */
+async function openMenu($: EngineInterface): Promise<void> {
+  try {
+    const app = `${$.plugin.root}/../../../chat-menu/app`
+    // Not in the chat's own folder: that may be a downloaded project, and programs look for their parts there.
+    await $.process.run([`${app}/ChatMenu.exe`, '--with-claude'], { cwd: app })
+  } catch (error) {
+    // Not built yet, or not on Windows.
+    $.ui.log(`chat-feed: ${String(error)}`, { to: 'debug' })
+  }
+}
+
 /** Does one thing the person pressed in the menu, through the app's own tools. */
 async function act($: EngineInterface, asked: Asked, isHidden: boolean): Promise<void> {
   const session_id = asked.id ?? ''
@@ -232,6 +244,7 @@ export const register: Register = on => {
     $.clock.every(LOOK_EVERY, () => obey($))
     $.clock.every(LIMITS_EVERY, () => sendLimits($))
     void sendLimits($)
+    void openMenu($)
 
     return next(e)
   })

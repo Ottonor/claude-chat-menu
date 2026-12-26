@@ -11,6 +11,8 @@ const app = (on: any, isDown = false) => {
     mtimeMs: 0,
     files: {} as Record<string, string>,
     calls: [] as string[],
+    runs: [] as { argv: string[]; cwd?: string }[],
+    isUnbuilt: false,
     isHidden: false,
     isOnScreen: true,
     refuses: '',
@@ -62,6 +64,11 @@ const app = (on: any, isDown = false) => {
     }
     return { value: undefined }
   })
+  on('process.run', (_: unknown, { argv, init }: any) => {
+    world.runs.push({ argv, cwd: init?.cwd })
+    if (world.isUnbuilt) throw new Error('ENOENT')
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
   on('ui.log', () => ({ value: undefined }))
   on('session.start', () => ({ cwd: '/' }))
   on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
@@ -72,6 +79,24 @@ test('writes the marks as a turn ends', async ($: any, on) => {
   const world = app(on)
   await $.turn.complete(END)
   expect(world.writes).toEqual([{ local_a: 'unread', local_me: 'working' }])
+})
+
+test('a starting chat opens the menu once, from its own folder', async ($: any, on) => {
+  const world = app(on)
+  await $.session.start(START)
+  await world.clock.advance(10_000)
+  expect(world.runs.length).toBe(1)
+  const { argv, cwd } = world.runs[0]!
+  expect(argv).toEqual([`${cwd}/ChatMenu.exe`, '--with-claude'])
+  expect(cwd!.endsWith('/chat-menu/app')).toBe(true)
+})
+
+test('a chat starts and sends its marks without the menu built', async ($: any, on) => {
+  const world = app(on)
+  world.isUnbuilt = true
+  await $.session.start(START)
+  await world.clock.advance(3000)
+  expect(world.writes.length).toBe(1)
 })
 
 test('a subagent ending sends nothing', async ($: any, on) => {

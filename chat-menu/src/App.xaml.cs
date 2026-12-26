@@ -19,7 +19,16 @@ public partial class App : Application
             return;
         }
 
-        _single = new Mutex(true, "ChatMenu.Single", out var isFirst);
+        // --with-claude opens the menu if it is missing, and quits by itself.
+        if (e.Args is ["--with-claude"])
+        {
+            try { Launch.WithClaude(); }
+            catch (Exception error) { Store.Log(error); }
+            Shutdown();
+            return;
+        }
+
+        _single = new Mutex(true, Launch.Mutex, out var isFirst);
         if (!isFirst)
         {
             Shutdown();
