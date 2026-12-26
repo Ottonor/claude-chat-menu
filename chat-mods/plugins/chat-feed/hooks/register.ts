@@ -3,6 +3,18 @@ import type { EngineInterface, Register } from 'claude-code'
 const SEND_EVERY = 3000
 const LOOK_EVERY = 150
 const LIMITS_EVERY = 60_000
+const CLOUD_EVERY = 15_000
+// Someone with no cloud chats needn't have the server asked four times a minute.
+const NO_CLOUD_EVERY = 60_000
+const CLOUD_RETRY = 45_000
+const CLOUD_REST = 300_000
+const CLOUD_PAGES = 3
+// The app itself asks the same address for its own list. The answer has only this account's chats.
+const CLOUD = 'https://api.anthropic.com/v1/code/sessions?limit=100&statuses=active&statuses=paused&statuses=failed'
+// Where a chat really runs in the cloud. "bridge" is a chat on somebody's computer, seen through Remote Control.
+const CLOUD_KINDS = ['anthropic_cloud', 'ccs', 'snap', 'byoc', 'self_hosted']
+// Cowork tasks, ordinary conversations and chats tied to a computer share the address, but are no Code chats.
+const OTHER_TAG = /^(cowork|bard-|rc-child|hearth-|config:(chat-at-ccr|claude-code-device-bind|hearth-|moved-from-remote-control|bridge-origin))/
 // The app's answer about every chat outgrew what a call may return. The rest are long idle.
 const CHATS = 60
 // A call that never comes back must not stop the marks for good.
@@ -11,6 +23,21 @@ const ASK_FOR = 15_000
 const CHAT_ID = /^local_[0-9a-f-]+$/
 
 type Row = { sessionId: string; state?: string; isRunning?: boolean }
+type CloudRow = {
+  id?: string
+  title?: string
+  status?: string
+  status_bucket?: string
+  worker_status?: string
+  environment_kind?: string
+  bound_device_uuid?: string
+  tags?: string[]
+  unread?: boolean
+  user_message_count?: string | number
+  created_at?: string
+  last_event_at?: string
+  config?: { sources?: { type?: string; url?: string }[] }
+}
 type Asked = { action: string; at: number; id?: string; title?: string; on?: string }
 
 let sendingSince = 0
@@ -18,6 +45,7 @@ let obeyingSince = 0
 let step = ''
 let me = ''
 let hideLookedAt = 0
+let inApp: boolean | undefined
 // Hiding is nobody's press and may wait for hours, so it is not worth asking the app twice a second.
 const HIDE_EVERY = 5000
 // So long the chat that seems to be on screen is left to do it alone.
@@ -97,6 +125,104 @@ async function openMenu($: EngineInterface): Promise<void> {
   } catch (error) {
     // Not built yet, or not on Windows.
     $.ui.log(`chat-feed: ${String(error)}`, { to: 'debug' })
+  }
+}
+
+class CloudRefusal extends Error {
+  constructor(readonly status: number) {
+    super(`server said ${status}`)
+  }
+}
+
+/** Only a chat of the desktop app has the app's tools. */
+async function isInApp($: EngineInterface): Promise<boolean> {
+  inApp ??= await ask($, 'ccd_session_mgmt', 'get_session', { session_id: 'self' }).then(() => true, () => false)
+
+  return inApp
+}
+
+/** The state of a cloud chat in the words of live.json, by the same signs the app goes by. */
+function cloudState(row: CloudRow): string {
+  if (row.worker_status === 'requires_action') return 'needs_input'
+  if (row.status === 'failed') return 'failed'
+  const isActive = row.status === 'active'
+  if (isActive && (row.worker_status === 'running' || row.status_bucket === 'working')) return 'working'
+  if (row.status_bucket === 'failed') return 'failed'
+  return row.unread === true ? 'unread' : 'idle'
+}
+
+/** What the menu needs of a cloud chat; undefined for a row that is something else. */
+function cloudChat(row: CloudRow) {
+  const kind = (row.environment_kind ?? '').toLowerCase().replace('environment_kind_', '')
+  const id = /^(?:cse|session)_(\w+)$/.exec(row.id ?? '')?.[1]
+  if (id === undefined || !CLOUD_KINDS.includes(kind) || row.bound_device_uuid || row.tags?.some(tag => OTHER_TAG.test(tag))) {
+    return undefined
+  }
+  const url = row.config?.sources?.find(source => source.type === 'git_repository')?.url
+  return {
+    // Links to a chat are spelled this way, whatever the list calls it.
+    id: `session_${id}`,
+    title: row.title ?? '',
+    repo: /([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url ?? '')?.[1] ?? '',
+    state: cloudState(row),
+    isBlocked: row.status_bucket === 'blocked',
+    asked: Number(row.user_message_count) || 0,
+    created: Date.parse(row.created_at ?? '') || 0,
+    last: Date.parse(row.last_event_at ?? '') || 0,
+  }
+}
+
+/** All pages of the server's list: rows of other kinds take up places in it too. */
+async function askCloud($: EngineInterface, auth: string): Promise<CloudRow[]> {
+  const rows: CloudRow[] = []
+  let cursor = ''
+  for (let page = 0; page < CLOUD_PAGES; page++) {
+    const { ok, status, text } = await $.http.fetch(cursor === '' ? CLOUD : `${CLOUD}&cursor=${encodeURIComponent(cursor)}`, {
+      auth,
+      headers: { 'anthropic-version': '2023-06-01' },
+      redirect: 'manual',
+      timeoutMs: 10_000,
+    })
+    if (!ok) throw new CloudRefusal(status)
+    const { data, next_cursor } = JSON.parse(text) as { data: CloudRow[]; next_cursor?: string | null }
+    rows.push(...data)
+    if (!next_cursor) {
+      break
+    }
+    cursor = next_cursor
+  }
+
+  return rows
+}
+
+/** Writes the cloud chats, which the app's tools don't list. The host adds the sign-in: this code never sees it. */
+async function sendCloud($: EngineInterface): Promise<void> {
+  const data = `${$.plugin.root}/../../../chat-menu/data`
+  const now = await $.clock.now()
+  // Shared by all the chats, each of which runs this plugin: until this time none of them asks.
+  const restUntil = (until: number) => $.fs.write(`${data}/cloud.next`, String(until))
+  try {
+    const next = Number(await $.fs.read(`${data}/cloud.next`).catch(() => '0')) || 0
+    // A time too far ahead was written before the computer's clock was set back.
+    if (now < next && next - now <= CLOUD_REST) {
+      return
+    }
+    await restUntil(now + CLOUD_EVERY)
+    // A chat in a plain terminal may be signed in to another account than the app.
+    if (!(await isInApp($))) {
+      await restUntil(0)
+      return
+    }
+    const auth = (await $.session.authorize())?.handle
+    const chats = auth === undefined ? [] : (await askCloud($, auth)).map(cloudChat).filter(chat => chat !== undefined)
+    await $.fs.write(`${data}/cloud.json`, JSON.stringify(chats))
+    if (chats.length === 0) await restUntil(now + NO_CLOUD_EVERY)
+  } catch (error) {
+    // A refusal lasts; a lost connection or a stumbling server soon passes.
+    const isRefused = error instanceof CloudRefusal && error.status < 500
+    await restUntil(now + (isRefused ? CLOUD_REST : CLOUD_RETRY)).catch(() => undefined)
+    $.ui.log(`chat-feed: ${String(error)}`, { to: 'debug' })
+    await $.fs.write(`${data}/feed-error.txt`, `cloud: ${String(error).slice(0, 300)}`).catch(() => undefined)
   }
 }
 
@@ -245,6 +371,9 @@ export const register: Register = on => {
     $.clock.every(LIMITS_EVERY, () => sendLimits($))
     void sendLimits($)
     void openMenu($)
+    // Each chat looks at a pace of its own, so that those started together don't all ask at once.
+    $.clock.every(4000 + Math.random() * 3000, () => sendCloud($))
+    void sendCloud($)
 
     return next(e)
   })

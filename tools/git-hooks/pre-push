@@ -39,6 +39,7 @@ my @guesses = (
     [ 'пароль или ключ', qr/$name[\@\$]{0,2}["']([^"'\s]{8,})["']/ ],
     [ 'пароль или ключ', qr/$name(?=[^\s;"']*[A-Za-z])(?=[^\s;"']*\d)([^\s;,"'\$\{<(\[.]{8,}+)(?![.(\[])/ ],
     [ 'id чата',         qr/\b(local_(?!0{8})[0-9a-f]{8}-[0-9a-f]{4})/i ],
+    [ 'id чата',         qr/\b((?:session|cse)_(?=\w*\d)[A-Za-z0-9]{20,})/ ],
     [ 'почта',           qr/([\w.%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/ ],
 );
 my $home    = qr{(?<![a-z])[a-z]:/users/(?!(?:public|default|you|name|username|user|\.+)(?![^/\s"'<>|]))([^/\s"'<>|%\$\{*?]+)};
@@ -167,6 +168,8 @@ sub found { my ($what, $where) = @_; $found{"$what: $where"} = 1 }
 # The person's own words, read on this computer only: name, mail, chats, folders of other projects.
 sub private_words {
     my @list;
+    my ($own_repo) = lc(git_all('remote', '-v')) =~ m{([\w.-]+/[\w.-]+?)(?:\.git)?\s+\(push\)};
+    $own_repo //= '';
     my $user = decode_loose($ENV{USERNAME} // $ENV{USER} // '');
     push @list, [ 'имя пользователя Windows', $user ] if length $user >= 4 && $user !~ /^(?:user|admin|administrator|claude|root|runner\w*)$/i;
 
@@ -195,6 +198,13 @@ sub private_words {
         print STDERR "Проверка: чаты Claude не найдены, их названия не проверены.\n";
     }
 
+    # Chats in the cloud leave no records of Claude's own here, only the menu's list.
+    if (my ($cloud) = grep { -f } map { "$_/chat-menu/data/cloud.json" } $main, $root) {
+        for my $chat (@{ JSON::PP->new->decode(read_file($cloud)) }) {
+            push @list, [ 'название чата', $chat->{title} // '' ], [ 'репозиторий из облака', $chat->{repo} // '' ];
+        }
+    }
+
     my (@words, %seen);
     for (@list) {
         my ($what, $word) = ($_->[0], lc $_->[1]);
@@ -203,6 +213,8 @@ sub private_words {
             next if $word !~ m{^[a-z]:/.*/};
             next if grep { my $here = lc $_; index("$here/", $word) == 0 || index($word, "$here/") == 0 } $root, $main;
         }
+        # This very project is no secret here.
+        next if $what eq 'репозиторий из облака' && $own_repo ne '' && $word eq $own_repo;
         # Short titles are ordinary words: they would stop everything.
         next if $what =~ /чата$/ && (length $word < 12 || $word !~ /\s/);
         next if length $word < 4 || $allowed{$word} || $seen{$word}++;

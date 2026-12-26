@@ -8,9 +8,11 @@ public enum Status { Asks, Failed, Finished, Working, Waiting, Idle }
 
 /// <param name="Order">When the person last wrote there. A chat's own work never moves it in the list.</param>
 /// <param name="IsBlocked">The chat ended its turn with something only the person can answer or do.</param>
+/// <param name="IsCloud">Runs in Anthropic's cloud: it has no folder here, and the app's tools can't touch it.</param>
 public sealed record Chat(
     string Id, string Title, string OwnTitle, string Project, string Folder, string? Parent,
-    Status Status, bool IsBlocked, bool IsMain, bool IsArchived, bool HasWorktree, long Order, long Created, long LastEnd, long LastSeen);
+    Status Status, bool IsBlocked, bool IsMain, bool IsArchived, bool HasWorktree, long Order, long Created, long LastEnd, long LastSeen,
+    bool IsCloud = false);
 
 /// <summary>Reads the chats from the records the Claude app keeps. Never writes to them.</summary>
 public sealed class ChatSource
@@ -29,6 +31,7 @@ public sealed class ChatSource
     private static readonly TimeSpan QuestionFor = TimeSpan.FromDays(30);
 
     private readonly Dictionary<string, (DateTime Time, Row? Row)> _cache = [];
+    private readonly Cloud _cloud = new();
 
     /// <summary>The chats as the app has them. Slow enough to belong off the window's thread.</summary>
     /// <param name="isArchive">The archived chats instead of the live ones.</param>
@@ -48,6 +51,7 @@ public sealed class ChatSource
                 row.IsBlocked, false, row.IsArchived, row.HasWorktree, row.Asked, row.Created, row.Edge, row.Focused));
         }
 
+        if (!isArchive) chats.AddRange(_cloud.Load());
         return [.. chats.OrderByDescending(chat => chat.Order)];
     }
 
@@ -75,6 +79,8 @@ public sealed class ChatSource
         var status = chat.Status switch
         {
             Status.Finished when isSeen => Status.Idle,
+            // Claude drops this mark itself from a chat on this computer, but can't be asked to from a cloud one.
+            Status.Failed when chat.IsCloud && isSeen => Status.Idle,
             // A question in the middle of a turn stays news until the person leaves the chat.
             Status.Asks when (chat.IsBlocked ? isSeen : my.Left.Contains(chat.Id)) => Status.Waiting,
             var other => other,

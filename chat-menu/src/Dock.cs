@@ -120,7 +120,7 @@ public sealed class Dock(Window window)
     public void Stretch(double width)
     {
         if (_claude == IntPtr.Zero || !GetWindowRect(_handle, out var area)) return;
-        SetWindowPos(_handle, IntPtr.Zero, 0, 0, Pixels(width), area.Bottom - area.Top, NoActivate | NoMove | NoZOrder);
+        SetWindowPos(_handle, IntPtr.Zero, 0, 0, Pixels(width, WorkOf(_claude)), area.Bottom - area.Top, NoActivate | NoMove | NoZOrder);
     }
 
     /// <summary>The window to stand beside: the one already taken while it lives, so Claude's pop-outs never pull the menu over.</summary>
@@ -145,6 +145,38 @@ public sealed class Dock(Window window)
             return true;
         }, IntPtr.Zero);
         return found;
+    }
+
+    /// <summary>How tall Claude's own window buttons are, apart from the screen's scale; 0 if they can't be seen now.</summary>
+    /// <remarks>Asks Claude what lies at a point, as Windows does under the mouse. It may be busy, so not on the window's thread.</remarks>
+    public static double ButtonHeight(IntPtr claude)
+    {
+        const int close = 20;
+        if (claude == IntPtr.Zero || !IsWindowVisible(claude) || IsIconic(claude) || !GetWindowRect(claude, out var rect)) return 0;
+        var scale = GetDpiForWindow(claude) / 96.0;
+        // What hangs over the screen's edge, or is an invisible frame, is no part of the button.
+        var edge = IsZoomed(claude) ? EdgeOf(claude) : FrameOf(claude, rect);
+        var (x, top) = (rect.Right - edge.Right - (int)(12 * scale), rect.Top + edge.Top);
+        // The first few pixels can belong to the window's edge.
+        var (isIn, isOut) = (top + (int)(12 * scale), top + (int)(240 * scale));
+        var isSilent = false;
+        if (At(isIn) != close || At(isOut) == close) return 0;
+        while (isOut - isIn > 1)
+        {
+            var middle = (isIn + isOut) / 2;
+            if (At(middle) == close) isIn = middle;
+            else isOut = middle;
+        }
+
+        // One question left without an answer, and the height found is not to be trusted.
+        return isSilent ? 0 : (isOut - top) / scale;
+
+        int At(int y)
+        {
+            if (!isSilent && SendMessageTimeout(claude, 0x84, 0, (nint)((y << 16) | (x & 0xFFFF)), 2, 100, out var place) != 0) return (int)place;
+            isSilent = true;
+            return 0;
+        }
     }
 
     private void Take(IntPtr claude)
@@ -192,10 +224,10 @@ public sealed class Dock(Window window)
             return;
         }
 
-        var width = Pixels(_width);
+        var width = Pixels(_width, info.Work);
         // A window is a little larger than it looks: a maximized one hangs over the edges of the screen,
         // any other has an invisible frame.
-        var edge = isZoomed ? EdgeOf(_claude) : FrameOf(rect);
+        var edge = isZoomed ? EdgeOf(_claude) : FrameOf(_claude, rect);
         var seen = new Rect
         {
             Left = rect.Left + edge.Left, Top = rect.Top + edge.Top, Right = rect.Right - edge.Right, Bottom = rect.Bottom - edge.Bottom,
@@ -213,7 +245,7 @@ public sealed class Dock(Window window)
             var target = Grown(wanted, edge);
             var tries = _asked.Area == target ? _asked.Tries : 0;
             // Claude has a smallest size and may refuse, so this never turns into a tug of war.
-            if (tries < MaxTries && wanted.Right - wanted.Left > width)
+            if (tries < MaxTries && wanted.Right - wanted.Left >= Math.Min(width, Pixels(400, info.Work)))
             {
                 _asked = (target, tries + 1);
                 Move(_claude, target);
@@ -274,15 +306,17 @@ public sealed class Dock(Window window)
         return new Rect { Left = side, Top = side, Right = side, Bottom = side };
     }
 
-    private Rect FrameOf(Rect rect) =>
-        DwmGetWindowAttribute(_claude, 9, out Rect seen, Marshal.SizeOf<Rect>()) != 0 ? default : new Rect
+    private static Rect FrameOf(IntPtr claude, Rect rect) =>
+        DwmGetWindowAttribute(claude, 9, out Rect seen, Marshal.SizeOf<Rect>()) != 0 ? default : new Rect
         {
             Left = seen.Left - rect.Left, Top = seen.Top - rect.Top, Right = rect.Right - seen.Right, Bottom = rect.Bottom - seen.Bottom,
         };
 
     private bool IsOnOtherDesktop() => DwmGetWindowAttribute(_claude, 14, out int cloaked, 4) == 0 && cloaked != 0;
 
-    private int Pixels(double width) => (int)Math.Round(width * GetDpiForWindow(_claude) / 96.0);
+    /// <remarks>However large the menu is shown, Claude keeps at least half of the screen.</remarks>
+    private int Pixels(double width, Rect work) =>
+        Math.Min((int)Math.Round(width * GetDpiForWindow(_claude) / 96.0), (work.Right - work.Left) / 2);
 
     private static Rect WorkOf(IntPtr handle) => MonitorOf(handle).Work;
 
@@ -316,6 +350,7 @@ public sealed class Dock(Window window)
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr handle, int what, out int value, int size);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc proc, IntPtr value);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint id);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] private static extern nint SendMessageTimeout(IntPtr handle, uint message, nint wide, nint value, uint flags, uint wait, out nint answer);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr handle);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr handle);

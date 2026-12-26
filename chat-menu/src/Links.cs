@@ -10,10 +10,16 @@ public static partial class Links
     [GeneratedRegex(@"^local_[0-9a-f-]+\z")]
     private static partial Regex ChatId();
 
+    [GeneratedRegex(@"^session_\w+\z", RegexOptions.ECMAScript)]
+    private static partial Regex CloudId();
+
+    /// <summary>The id of a chat that runs on this computer.</summary>
     public static bool IsChatId(string id) => ChatId().IsMatch(id);
 
+    public static bool IsCloudId(string id) => CloudId().IsMatch(id);
+
     public static string ToChat(string id) =>
-        IsChatId(id) ? $"claude://claude.ai/epitaxy/{id}" : throw new ArgumentException("not a chat id", nameof(id));
+        IsChatId(id) || IsCloudId(id) ? $"claude://claude.ai/epitaxy/{id}" : throw new ArgumentException("not a chat id", nameof(id));
 
     public static void OpenChat(string id) => Hand(ToChat(id));
 

@@ -129,16 +129,16 @@
 
     <ContextMenu x:Key="RowMenu" x:Shared="False">
       <MenuItem Header="Открыть" InputGestureText="Enter" Click="OnOpenItem"/>
-      <MenuItem Header="Открыть рядом" InputGestureText="Ctrl+Enter" Click="OnSplitItem"/>
+      <MenuItem Header="Открыть рядом" InputGestureText="Ctrl+Enter" Visibility="{Binding ForLocal}" Click="OnSplitItem"/>
       <Separator/>
       <MenuItem Header="{Binding StarTip}" InputGestureText="Ctrl+D" Click="OnStarItem"/>
       <MenuItem Header="Переименовать" InputGestureText="F2" Click="OnRenameItem"/>
-      <MenuItem Header="{Binding ReadTip}" InputGestureText="Ctrl+U" Click="OnReadItem"/>
+      <MenuItem Header="{Binding ReadTip}" InputGestureText="Ctrl+U" Visibility="{Binding ForMark}" Click="OnReadItem"/>
       <Separator/>
-      <MenuItem Header="Открыть папку" Click="OnFolderItem"/>
+      <MenuItem Header="Открыть папку" Visibility="{Binding ForLocal}" Click="OnFolderItem"/>
       <MenuItem Header="Скопировать ссылку" InputGestureText="Ctrl+C" Click="OnLinkItem"/>
-      <Separator/>
-      <MenuItem Header="{Binding ArchiveTip}" InputGestureText="Delete" Click="OnArchiveItem"/>
+      <Separator Visibility="{Binding ForLocal}"/>
+      <MenuItem Header="{Binding ArchiveTip}" InputGestureText="Delete" Visibility="{Binding ForLocal}" Click="OnArchiveItem"/>
     </ContextMenu>
 
     <DataTemplate DataType="{x:Type local:Header}">
@@ -333,7 +333,7 @@
     </DataTemplate>
   </Window.Resources>
 
-  <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
+  <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0" LayoutTransform="{DynamicResource Scale}">
     <Grid>
       <DockPanel x:Name="Wide">
         <DockPanel DockPanel.Dock="Top" Margin="16,12,8,8">

@@ -15,6 +15,9 @@ public partial class MainWindow : Window
 
     private readonly Store _store = new();
     private readonly ChatSource _source = new();
+    private readonly Zoom _zoom = new();
+    // How many times larger than drawn the menu is now.
+    private double _scale = 1;
     private readonly Dock _dock;
     private readonly Pane _top, _rest;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -101,9 +104,14 @@ public partial class MainWindow : Window
         try
         {
             var isArchive = _isArchive;
-            var (claude, chats, account) = await Task.Run(() => (_dock.FindClaude(), _source.Load(isArchive), Account.Load()));
+            var (claude, scale, chats, account) = await Task.Run(() =>
+            {
+                var found = _dock.FindClaude();
+                return (found, _zoom.Next(found, Dock.ButtonHeight(found), DateTime.UtcNow), _source.Load(isArchive), Account.Load());
+            });
             if (Grip.IsDragging) return;
             _window = claude;
+            Resize(scale);
             ShowAccount(account);
             if (_dock.Follow(claude, Wanted()) is { } id && id != _claude)
             {
@@ -133,6 +141,17 @@ public partial class MainWindow : Window
         {
             _isLoading = false;
         }
+    }
+
+    /// <summary>Shows everything here as much larger or smaller as Claude shows its page.</summary>
+    private void Resize(double scale)
+    {
+        if (Math.Abs(scale - _scale) < 0.001) return;
+        _scale = scale;
+        var transform = new ScaleTransform(scale, scale);
+        transform.Freeze();
+        Application.Current.Resources["Scale"] = transform;
+        Divide();
     }
 
     /// <summary>A question left without an answer goes from the finished ones to those that wait.</summary>
@@ -180,7 +199,7 @@ public partial class MainWindow : Window
 
     private void OnAccount(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu { PlacementTarget = AccountButton, Placement = PlacementMode.Top, FontSize = 15, MinWidth = Math.Clamp(ActualWidth - 12, 260, 380) };
+        var menu = new ContextMenu { PlacementTarget = AccountButton, Placement = PlacementMode.Top, FontSize = 15, MinWidth = Math.Clamp(ActualWidth / _scale - 12, 260, 380) };
         menu.Items.Add(new MenuItem { Header = My.Mail == "" ? My.Name : My.Mail, IsEnabled = false });
         Add("\uE713", "Настройки", "Ctrl+,", () => Press(Dock.SettingsKey, ","));
         Add("\uEC4A", "Лимиты", _account?.Fullest is { } limit ? $"{limit.Used:0} % · {limit.Day}" : "", ShowLimits);
@@ -221,7 +240,7 @@ public partial class MainWindow : Window
     private void ShowLimits()
     {
         var menu = new ContextMenu { PlacementTarget = AccountButton, Placement = PlacementMode.Top };
-        var card = new StackPanel { Width = Math.Clamp(ActualWidth - 60, 200, 320), Margin = new Thickness(0, 4, -24, 4) };
+        var card = new StackPanel { Width = Math.Clamp(ActualWidth / _scale - 60, 200, 320), Margin = new Thickness(0, 4, -24, 4) };
         card.Children.Add(Words($"Лимиты · {_account?.Plan ?? "нет данных"}", 15, "Ink", FontWeights.SemiBold));
         foreach (var limit in _account?.Limits ?? [])
         {
@@ -254,7 +273,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private double Wanted() => My.IsNarrow ? NarrowWidth : My.Width;
+    private double Wanted() => (My.IsNarrow ? NarrowWidth : My.Width) * _scale;
 
     /// <summary>Redraws from what is already read, so nothing the person presses waits for the disk.</summary>
     private void Personalize()
@@ -353,7 +372,7 @@ public partial class MainWindow : Window
 
     private void Archive(ChatRow? row)
     {
-        if (row is null) return;
+        if (row is null || IsOutOfReach(row, "В архив")) return;
         if (row.Chat.IsArchived)
         {
             Remove(row, Asks.Unarchive);
@@ -368,10 +387,18 @@ public partial class MainWindow : Window
         else Remove(row, Asks.Archive);
     }
 
+    /// <summary>Tells the person when a key was pressed that does nothing with a cloud chat.</summary>
+    private bool IsOutOfReach(ChatRow row, string name)
+    {
+        if (row.Chat.IsCloud) Say($"«{name}» работает только с чатами на этом компьютере. Облачный чат открой и сделай это в самом Claude.");
+        return row.Chat.IsCloud;
+    }
+
     /// <summary>Claude keeps the chat that is open on screen, so the one looked at before it is opened first.</summary>
     private async void LeaveAndArchive(ChatRow row)
     {
-        if (_chats.Where(chat => chat.Id != row.Id).MaxBy(chat => chat.LastSeen) is { } next)
+        // Claude writes down here only when a local chat was opened, so a cloud one would never be known to be.
+        if (_chats.Where(chat => chat.Id != row.Id && !chat.IsCloud).MaxBy(chat => chat.LastSeen) is { } next)
         {
             var since = Now();
             _gone[row.Id] = DateTime.UtcNow + TimeSpan.FromSeconds(15);
@@ -438,7 +465,7 @@ public partial class MainWindow : Window
             else My.Names[id] = name;
         });
         // The menu keeps its own copy, so the name holds even if Claude can't be reached.
-        if (name != "" && name != row.Chat.OwnTitle) _asks.Send(Asks.Rename, id, name);
+        if (name != "" && name != row.Chat.OwnTitle && !row.Chat.IsCloud) _asks.Send(Asks.Rename, id, name);
     }
 
     private ChatRow? Focused() => (Keyboard.FocusedElement as FrameworkElement)?.DataContext as ChatRow;
@@ -495,7 +522,7 @@ public partial class MainWindow : Window
 
     private void Split(ChatRow? row)
     {
-        if (row is not null) _asks.Send(Asks.Split, row.Id, on: OnScreen());
+        if (row is not null && !IsOutOfReach(row, "Открыть рядом")) _asks.Send(Asks.Split, row.Id, on: OnScreen());
     }
 
     private void Step(int by)
@@ -552,7 +579,7 @@ public partial class MainWindow : Window
 
     private void MarkRead(ChatRow? row)
     {
-        if (row is null) return;
+        if (row is not { CanMark: true }) return;
         if (row.Chat.Status == Status.Waiting)
         {
             Change(() => My.Dropped[row.Id] = Now());
@@ -560,7 +587,7 @@ public partial class MainWindow : Window
         }
 
         var isRead = Rows.IsNews(row.Chat);
-        _asks.Send(isRead ? Asks.Read : Asks.Unread, row.Id);
+        if (!row.Chat.IsCloud) _asks.Send(isRead ? Asks.Read : Asks.Unread, row.Id);
         Change(() =>
         {
             if (!isRead) My.Seen.Remove(row.Id);
@@ -655,7 +682,7 @@ public partial class MainWindow : Window
         var menu = new ContextMenu { PlacementTarget = (Button)sender, Placement = PlacementMode.Custom };
         // Right edges line up; 12 is the room its shadow takes.
         menu.CustomPopupPlacementCallback = (popup, button, _) =>
-            [new CustomPopupPlacement(new Point(button.Width - popup.Width + 12, button.Height - 6), PopupPrimaryAxis.None)];
+            [new CustomPopupPlacement(new Point(button.Width - popup.Width + 12 * _scale, button.Height - 6 * _scale), PopupPrimaryAxis.None)];
         Title("Группировать");
         Pick("По проектам", My.Grouping == Grouping.Project, () => My.Grouping = Grouping.Project);
         Pick("По дате", My.Grouping == Grouping.Date, () => My.Grouping = Grouping.Date);
@@ -778,15 +805,16 @@ public partial class MainWindow : Window
     /// <summary>Sets where the upper part ends. The list under it always keeps some room.</summary>
     private void Divide()
     {
-        var room = Math.Max(60, ActualHeight - 420);
+        var height = ActualHeight / _scale;
+        var room = Math.Max(60, height - 420);
         // Left alone, it fits what it holds, but never takes the whole menu.
-        TopScroller.MaxHeight = My.TopHeight > 0 ? room : ActualHeight * 0.42;
+        TopScroller.MaxHeight = My.TopHeight > 0 ? room : height * 0.42;
         TopScroller.Height = My.TopHeight > 0 ? Math.Min(My.TopHeight, room) : double.NaN;
     }
 
     private void OnDivide(object sender, DragDeltaEventArgs e)
     {
-        My.TopHeight = Math.Clamp(TopScroller.ActualHeight + e.VerticalChange, 60, Math.Max(60, ActualHeight - 420));
+        My.TopHeight = Math.Clamp(TopScroller.ActualHeight + e.VerticalChange, 60, Math.Max(60, ActualHeight / _scale - 420));
         Divide();
     }
 
@@ -825,14 +853,14 @@ public partial class MainWindow : Window
     // The edge follows the pointer; Claude's window moves once, as it is let go.
     private void OnResize(object sender, DragDeltaEventArgs e)
     {
-        My.Width = Math.Clamp(Mouse.GetPosition(this).X, 230, 620);
-        _dock.Stretch(My.Width);
+        My.Width = Math.Clamp(Mouse.GetPosition(this).X / _scale, 230, 620);
+        _dock.Stretch(Wanted());
     }
 
     private void OnResized(object sender, DragCompletedEventArgs e)
     {
         _store.Save();
-        _dock.Follow(_window, My.Width);
+        _dock.Follow(_window, Wanted());
     }
 
     private void OnPreference(object sender, UserPreferenceChangedEventArgs e) => Dispatcher.Invoke(ApplyTheme);

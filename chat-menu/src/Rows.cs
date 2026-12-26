@@ -48,6 +48,11 @@ public sealed record ChatRow(
         : Rows.IsNews(Chat) ? "Отметить просмотренным" : "Отметить непросмотренным";
     public string ArchiveTip => Chat.IsArchived ? "Вернуть из архива" : "В архив";
     public string StatusName => Chat.Status.ToString();
+    /// <summary>For what the menu can do only with a chat on this computer.</summary>
+    public Visibility ForLocal => Chat.IsCloud ? Visibility.Collapsed : Visibility.Visible;
+    /// <summary>A cloud chat can be put aside, but only Claude itself can call it unread again.</summary>
+    public Visibility ForMark => CanMark ? Visibility.Visible : Visibility.Collapsed;
+    public bool CanMark => !Chat.IsCloud || Chat.Status == Status.Waiting || Rows.IsNews(Chat);
     /// <summary>Seen and in no need of anything: shown calmer, so the others stand out.</summary>
     public bool IsCalm => Chat.Status == Status.Idle && !IsCurrent;
     public string Tip => $"{Chat.Title}\n{Chat.Project} · {Chat.Status switch
@@ -237,7 +242,7 @@ public static class Rows
         return -1;
     }
 
-    private static string? FolderOf(IGrouping<string, Chat> project) => project.Key == "" ? null : project.First().Folder;
+    private static string? FolderOf(IGrouping<string, Chat> project) => project.Key == "" || project.First().IsCloud ? null : project.First().Folder;
 
     private static (int Rank, string Name) DayOf(long time) =>
         (DateTime.Today - DateTimeOffset.FromUnixTimeMilliseconds(time).LocalDateTime.Date).Days switch

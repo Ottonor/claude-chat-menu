@@ -22,6 +22,7 @@ setup() {
   mkdir -p "$APPDATA/Claude/claude-code-sessions/a" chat-menu/data
   printf '{"title":"Секретный план отпуска"}' > "$APPDATA/Claude/claude-code-sessions/a/local_1.json"
   printf '{"Name":"\\u041c\\u0430\\u0440\\u0444\\u0430","Mail":"m@example.com","Projects":["Q:\\\\Work [old]\\\\First","Q:\\\\Work\\\\Hidden"],"Names":{"x":"Разбор {чужих} договоров","y":"Второй тайный разговор"}}' > chat-menu/data/menu.json
+  printf '[{"id":"x","title":"Облачная тайная затея","repo":"hidden-co/secret-site"}]' > chat-menu/data/cloud.json
   printf 'chat-menu/data/\ntools/\n' > .git/info/exclude
   mkdir -p tools/git-hooks; cp "$here/pre-push" tools/git-hooks/
   echo start > a.txt; git add a.txt; git commit -qm start
@@ -72,6 +73,9 @@ person() {
   line "C:\\Users""\\someone\\x";                   try "папка пользователя" "user folder"
   line "/c/Users""/someone/x";                      try "папка пользователя" "user folder in Git Bash"
   line "local""_12345678-1234-1234";                try "id чата" "chat id"
+  line "session""_01AbCdEfGh23IjKlMnOpQr";          try "id чата" "cloud chat id"
+  line "ОБЛАЧНАЯ тайная ""затея";                   try "название чата" "cloud chat title"
+  line "github.com/hidden-co""/secret-site";        try "репозиторий из облака" "repository of a cloud chat"
   line "hello Vasi""lisa";                          try "имя пользователя Windows" "Windows user name"
   line "привет, Мар""фа";                           try "имя из меню" "name from the menu"
   line "СЕКРЕТНЫЙ план ""отпуска";                  try "название чата" "chat title"
