@@ -76,12 +76,18 @@ public sealed class Dock(Window window)
     /// <summary>The keys Claude itself has, pressed with Ctrl: its settings and its own list of chats.</summary>
     public const ushort SettingsKey = 0xBC, PanelKey = 0x42;
 
+    /// <summary>Its zoom, on the number pad: there the keys are the same in every layout.</summary>
+    public const ushort LargerKey = 0x6B, SmallerKey = 0x6D, UsualSizeKey = 0x60;
+
+    /// <summary>Whether Ctrl is down now, whichever window has the keyboard.</summary>
+    public static bool IsControlDown => GetAsyncKeyState(Control) < 0;
+
     /// <summary>Presses one of Claude's own keys in Claude.</summary>
     /// <returns>False if Claude didn't come to the front: the keys must never go to another program.</returns>
     public async Task<bool> Press(ushort letter)
     {
-        const ushort control = 0x11;
-        GiveBack();
+        var isThere = GetForegroundWindow() == _claude;
+        if (!isThere) GiveBack();
         for (var wait = 0; GetForegroundWindow() != _claude; wait++)
         {
             if (_claude == IntPtr.Zero || wait == 50) return false;
@@ -89,9 +95,11 @@ public sealed class Dock(Window window)
         }
 
         // The page inside gets the keyboard a moment after the window does.
-        await Task.Delay(60);
+        if (!isThere) await Task.Delay(60);
         if (GetForegroundWindow() != _claude) return false;
-        Input[] keys = [Key(control, false), Key(letter, false), Key(letter, true), Key(control, true)];
+        Input[] keys = [Key(letter, false), Key(letter, true)];
+        // Held by the person already, it must stay held: letting it go here would let it go for them.
+        if (!IsControlDown) keys = [Key(Control, false), .. keys, Key(Control, true)];
         return SendInput((uint)keys.Length, keys, Marshal.SizeOf<Input>()) == keys.Length;
 
         static Input Key(ushort key, bool isUp) => new()
@@ -113,6 +121,9 @@ public sealed class Dock(Window window)
         [FieldOffset(12)] public uint Flags;
     }
 
+    private const ushort Control = 0x11;
+
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] keys, int size);
     [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint key, uint kind);
 

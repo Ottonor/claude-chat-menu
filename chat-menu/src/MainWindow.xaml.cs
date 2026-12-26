@@ -18,6 +18,9 @@ public partial class MainWindow : Window
     private readonly Zoom _zoom = new();
     // How many times larger than drawn the menu is now.
     private double _scale = 1;
+    // Turned with Ctrl held but not passed on to Claude yet; a whole notch is 120.
+    private int _turned;
+    private bool _isZooming;
     private readonly Dock _dock;
     private readonly Pane _top, _rest;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -226,6 +229,32 @@ public partial class MainWindow : Window
         // A pop-up menu has to be gone first, or the keys would reach it and not Claude.
         await Task.Delay(80);
         if (!await _dock.Press(key)) Say($"Не получилось перейти в Claude. Нажми в нём Ctrl и «{name}».");
+    }
+
+    /// <summary>Ctrl and the wheel over the menu do what they do over Claude. The menu then follows its zoom.</summary>
+    private async void OnWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!Dock.IsControlDown) return;
+        // Before the lists, which would scroll.
+        e.Handled = true;
+        _turned += e.Delta;
+        if (_isZooming) return;
+        _isZooming = true;
+        try
+        {
+            while (Math.Abs(_turned) >= 120)
+            {
+                var isLarger = _turned > 0;
+                _turned -= isLarger ? 120 : -120;
+                if (await _dock.Press(isLarger ? Dock.LargerKey : Dock.SmallerKey)) continue;
+                _turned = 0;
+                Say("Не получилось перейти в Claude. Поменяй масштаб в его окне.");
+            }
+        }
+        finally
+        {
+            _isZooming = false;
+        }
     }
 
     // Its own press, or the whole line under it would open the menu too.
@@ -547,6 +576,9 @@ public partial class MainWindow : Window
             (true, Key.N) => () => Start(() => Links.NewChat(null)),
             (true, Key.D1) => () => MainTab.IsChecked = true,
             (true, Key.D2) => () => AllTab.IsChecked = true,
+            (true, Key.OemPlus or Key.Add) => () => Press(Dock.LargerKey, "+"),
+            (true, Key.OemMinus or Key.Subtract) => () => Press(Dock.SmallerKey, "−"),
+            (true, Key.D0 or Key.NumPad0) => () => Press(Dock.UsualSizeKey, "0"),
             (false, Key.Down) => () => Step(1),
             (false, Key.Up) => () => Step(-1),
             (false, Key.PageDown) => () => Step(10),

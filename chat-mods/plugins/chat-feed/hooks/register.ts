@@ -45,7 +45,7 @@ let obeyingSince = 0
 let step = ''
 let me = ''
 let hideLookedAt = 0
-let inApp: boolean | undefined
+let inApp = false
 // Hiding is nobody's press and may wait for hours, so it is not worth asking the app twice a second.
 const HIDE_EVERY = 5000
 // So long the chat that seems to be on screen is left to do it alone.
@@ -134,9 +134,9 @@ class CloudRefusal extends Error {
   }
 }
 
-/** Only a chat of the desktop app has the app's tools. */
+/** Only a chat of the desktop app has the app's tools. They connect a while after it starts, so a "no" may change. */
 async function isInApp($: EngineInterface): Promise<boolean> {
-  inApp ??= await ask($, 'ccd_session_mgmt', 'get_session', { session_id: 'self' }).then(() => true, () => false)
+  inApp ||= await ask($, 'ccd_session_mgmt', 'get_session', { session_id: 'self' }).then(() => true, () => false)
 
   return inApp
 }
@@ -202,17 +202,16 @@ async function sendCloud($: EngineInterface): Promise<void> {
   // Shared by all the chats, each of which runs this plugin: until this time none of them asks.
   const restUntil = (until: number) => $.fs.write(`${data}/cloud.next`, String(until))
   try {
+    // A chat in a plain terminal may be signed in to another account than the app.
+    if (!(await isInApp($))) {
+      return
+    }
     const next = Number(await $.fs.read(`${data}/cloud.next`).catch(() => '0')) || 0
     // A time too far ahead was written before the computer's clock was set back.
     if (now < next && next - now <= CLOUD_REST) {
       return
     }
     await restUntil(now + CLOUD_EVERY)
-    // A chat in a plain terminal may be signed in to another account than the app.
-    if (!(await isInApp($))) {
-      await restUntil(0)
-      return
-    }
     const auth = (await $.session.authorize())?.handle
     const chats = auth === undefined ? [] : (await askCloud($, auth)).map(cloudChat).filter(chat => chat !== undefined)
     await $.fs.write(`${data}/cloud.json`, JSON.stringify(chats))

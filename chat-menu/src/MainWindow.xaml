@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:ChatMenu"
         Title="Чаты" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False"
-        PreviewKeyDown="OnKey" Left="-4000" Width="300" Height="600" Background="{DynamicResource Ground}"
+        PreviewKeyDown="OnKey" PreviewMouseWheel="OnWheel" Left="-4000" Width="300" Height="600" Background="{DynamicResource Ground}"
         Foreground="{DynamicResource Ink}" FontFamily="Segoe UI" FontSize="14"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale">
   <Window.Resources>

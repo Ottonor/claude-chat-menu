@@ -23,13 +23,14 @@ const app = (on: any, isDown = false) => {
     pages: 1,
     asked: [] as any[],
     isSignedIn: true,
+    isDown,
     put: (name: string, asked: object) => {
       world.files[name] = JSON.stringify({ at: world.clock.now(), ...asked })
     },
   }
   const name = (path: string) => path.split(/[\\/]/).pop()!
   on('mcp.call', (_: unknown, { tool, args }: any) => {
-    const text = (body: unknown, isError = isDown) => ({
+    const text = (body: unknown, isError = world.isDown) => ({
       value: { content: [{ type: 'text', text: typeof body === 'string' ? body : JSON.stringify(body) }], isError },
     })
     if (tool === 'list_sessions') return text([{ sessionId: 'local_a', state: 'unread' }, { sessionId: 'local_b' }])
@@ -294,6 +295,18 @@ test('a chat outside the app asks nothing and leaves the list alone', async ($: 
   await world.clock.advance(60_000)
   expect(world.asked).toEqual([])
   expect(world.cloudWrites).toEqual([])
+})
+
+test('asks for the cloud chats once the tools of the app have connected', async ($: any, on) => {
+  const world = app(on, true)
+  world.cloud = [ROW]
+  await $.session.start(START)
+  await world.clock.advance(10_000)
+  expect(world.asked).toEqual([])
+  expect(world.cloudNext).toBe('0')
+  world.isDown = false
+  await world.clock.advance(8000)
+  expect(world.cloudWrites.length).toBe(1)
 })
 
 test('while another chat has just asked, this one waits', async ($: any, on) => {
