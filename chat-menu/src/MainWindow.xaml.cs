@@ -401,7 +401,7 @@ public partial class MainWindow : Window
 
     private void Archive(ChatRow? row)
     {
-        if (row is null || IsOutOfReach(row, "В архив")) return;
+        if (row is null) return;
         if (row.Chat.IsArchived)
         {
             Remove(row, Asks.Unarchive);
@@ -416,18 +416,10 @@ public partial class MainWindow : Window
         else Remove(row, Asks.Archive);
     }
 
-    /// <summary>Tells the person when a key was pressed that does nothing with a cloud chat.</summary>
-    private bool IsOutOfReach(ChatRow row, string name)
-    {
-        if (row.Chat.IsCloud) Say($"«{name}» работает только с чатами на этом компьютере. Облачный чат открой и сделай это в самом Claude.");
-        return row.Chat.IsCloud;
-    }
-
     /// <summary>Claude keeps the chat that is open on screen, so the one looked at before it is opened first.</summary>
     private async void LeaveAndArchive(ChatRow row)
     {
-        // Claude writes down here only when a local chat was opened, so a cloud one would never be known to be.
-        if (_chats.Where(chat => chat.Id != row.Id && !chat.IsCloud).MaxBy(chat => chat.LastSeen) is { } next)
+        if (_chats.Where(chat => chat.Id != row.Id).MaxBy(chat => chat.LastSeen) is { } next)
         {
             var since = Now();
             _gone[row.Id] = DateTime.UtcNow + TimeSpan.FromSeconds(15);
@@ -494,7 +486,7 @@ public partial class MainWindow : Window
             else My.Names[id] = name;
         });
         // The menu keeps its own copy, so the name holds even if Claude can't be reached.
-        if (name != "" && name != row.Chat.OwnTitle && !row.Chat.IsCloud) _asks.Send(Asks.Rename, id, name);
+        if (name != "" && name != row.Chat.OwnTitle) _asks.Send(Asks.Rename, id, name);
     }
 
     private ChatRow? Focused() => (Keyboard.FocusedElement as FrameworkElement)?.DataContext as ChatRow;
@@ -551,7 +543,7 @@ public partial class MainWindow : Window
 
     private void Split(ChatRow? row)
     {
-        if (row is not null && !IsOutOfReach(row, "Открыть рядом")) _asks.Send(Asks.Split, row.Id, on: OnScreen());
+        if (row is not null) _asks.Send(Asks.Split, row.Id, on: OnScreen());
     }
 
     private void Step(int by)
@@ -611,7 +603,7 @@ public partial class MainWindow : Window
 
     private void MarkRead(ChatRow? row)
     {
-        if (row is not { CanMark: true }) return;
+        if (row is null) return;
         if (row.Chat.Status == Status.Waiting)
         {
             Change(() => My.Dropped[row.Id] = Now());
@@ -619,7 +611,7 @@ public partial class MainWindow : Window
         }
 
         var isRead = Rows.IsNews(row.Chat);
-        if (!row.Chat.IsCloud) _asks.Send(isRead ? Asks.Read : Asks.Unread, row.Id);
+        _asks.Send(isRead ? Asks.Read : Asks.Unread, row.Id);
         Change(() =>
         {
             if (!isRead) My.Seen.Remove(row.Id);
