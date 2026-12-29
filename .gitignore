@@ -3,6 +3,7 @@ bin/
 obj/
 /chat-menu/app/
 /chat-menu/next/
+/chat-menu/starter-app/
 
 # Личное: выбранные чаты, их имена, тариф, почта
 /chat-menu/data/

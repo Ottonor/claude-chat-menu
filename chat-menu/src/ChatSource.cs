@@ -110,7 +110,7 @@ public sealed class ChatSource
     /// It stays news until the person answers, presses it or goes to another chat.
     /// </summary>
     /// <param name="chats">As read from the app, without the person's own marks.</param>
-    /// <param name="last">How each chat stood at the last look; empty before the first one.</param>
+    /// <param name="last">How each chat stood at the last look; before the first one, see <see cref="LastBusy"/>.</param>
     /// <param name="open">The chat that was open at the last look, and the one that is open now.</param>
     /// <returns>Whether anything changed.</returns>
     public static bool NoteEnded(
@@ -141,8 +141,21 @@ public sealed class ChatSource
 
         var known = chats.Select(chat => chat.Id).ToHashSet();
         foreach (var gone in my.Ended.Keys.Where(id => !known.Contains(id)).ToList()) isChanged |= my.Ended.Remove(gone);
+
+        // Windows shutting down takes the menu along with Claude, and the app's records don't say whose turn was cut.
+        var busy = chats.Where(chat => last[chat.Id].IsBusy).Select(chat => chat.Id).ToHashSet();
+        if (!busy.SetEquals(my.Busy))
+        {
+            my.Busy = busy;
+            isChanged = true;
+        }
+
         return isChanged;
     }
+
+    /// <summary>The chats that were at work when the menu last ran, as the first look needs them.</summary>
+    public static Dictionary<string, (long Edge, bool IsBusy)> LastBusy(Store.Data my) =>
+        my.Busy.ToDictionary(id => id, _ => (0L, true));
 
     /// <summary>A turn may ask more than once, so what was dropped before says nothing of this question.</summary>
     public static bool Leave(string id, Store.Data my)

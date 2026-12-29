@@ -28,7 +28,7 @@ public partial class MainWindow : Window
     private List<Chat> _read = [], _chats = [];
     private string? _open;
     // How each chat stood at the last look: its latest turn edge, and whether it was at work.
-    private readonly Dictionary<string, (long Edge, bool IsBusy)> _last = [];
+    private readonly Dictionary<string, (long Edge, bool IsBusy)> _last;
     // Just archived or restored: off the list at once, until the app catches up.
     private readonly Dictionary<string, DateTime> _gone = [];
     private string? _editing;
@@ -50,6 +50,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // The last look of the run before: whoever was at work then and isn't now has stopped meanwhile.
+        _last = ChatSource.LastBusy(My);
         // Open again, so the cross pressed before no longer counts.
         My.ClosedWith = null;
         // Keeps the date the waiting questions count from.
