@@ -8,9 +8,11 @@ public enum Status { Asks, Failed, Finished, Working, Waiting, Idle }
 
 /// <param name="Order">When the person last wrote there. A chat's own work never moves it in the list.</param>
 /// <param name="IsBlocked">The chat ended its turn with something only the person can answer or do.</param>
+/// <param name="IsInTurn">The app's record has a turn open, whatever the status says.</param>
+/// <param name="LastEnd">When the latest turn began or ended, whichever came last.</param>
 public sealed record Chat(
     string Id, string Title, string OwnTitle, string Project, string Folder, string? Parent,
-    Status Status, bool IsBlocked, bool IsMain, bool IsArchived, bool HasWorktree, long Order, long Created, long LastEnd, long LastSeen);
+    Status Status, bool IsBlocked, bool IsInTurn, bool IsMain, bool IsArchived, bool HasWorktree, long Order, long Created, long LastEnd, long LastSeen);
 
 /// <summary>Reads the chats from the records the Claude app keeps. Never writes to them.</summary>
 public sealed class ChatSource
@@ -45,7 +47,7 @@ public sealed class ChatSource
             chats.Add(new Chat(
                 row.Id, row.Title, row.Title, ProjectOf(row.Folder), row.Folder, row.Parent,
                 isArchive ? Status.Idle : StatusOf(row, live, withSide.Contains(row.Id)),
-                row.IsBlocked, false, row.IsArchived, row.HasWorktree, row.Asked, row.Created, row.Edge, row.Focused));
+                row.IsBlocked, row.IsWorking, false, row.IsArchived, row.HasWorktree, row.Asked, row.Created, row.Edge, row.Focused));
         }
 
         return [.. chats.OrderByDescending(chat => chat.Order)];
@@ -72,9 +74,12 @@ public sealed class ChatSource
     {
         // The app's own mark is a few seconds behind a press made here.
         var isSeen = pressed > chat.LastEnd;
+        var isEnded = my.Ended.TryGetValue(chat.Id, out var ended) && ended == chat.LastEnd;
         var status = chat.Status switch
         {
             Status.Finished when isSeen => Status.Idle,
+            // The app takes a turn that ended in the chat on screen as read, though nobody may have looked.
+            Status.Idle when isEnded && !isSeen => Status.Finished,
             // A question in the middle of a turn stays news until the person leaves the chat.
             Status.Asks when (chat.IsBlocked ? isSeen : my.Left.Contains(chat.Id)) => Status.Waiting,
             var other => other,
@@ -97,6 +102,45 @@ public sealed class ChatSource
             else if (chat.Id == open.Before && chat.Id != open.Now) isChanged |= Leave(chat.Id, my);
         }
 
+        return isChanged;
+    }
+
+    /// <summary>
+    /// Notes the turns that ended since the last look, so a chat that finished on screen is news too.
+    /// It stays news until the person answers, presses it or goes to another chat.
+    /// </summary>
+    /// <param name="chats">As read from the app, without the person's own marks.</param>
+    /// <param name="last">How each chat stood at the last look; empty before the first one.</param>
+    /// <param name="open">The chat that was open at the last look, and the one that is open now.</param>
+    /// <returns>Whether anything changed.</returns>
+    public static bool NoteEnded(
+        IReadOnlyList<Chat> chats, Store.Data my, Dictionary<string, (long Edge, bool IsBusy)> last, (string? Before, string? Now) open)
+    {
+        var isChanged = false;
+        var isMoved = open.Before is not null && open.Before != open.Now;
+        foreach (var chat in chats)
+        {
+            var isBusy = chat.IsInTurn || chat.Status == Status.Working;
+            // Coming to a chat or leaving it means the person has had it before their eyes.
+            var isVisited = isMoved && (chat.Id == open.Before || chat.Id == open.Now);
+            if (my.Ended.TryGetValue(chat.Id, out var ended) && (ended != chat.LastEnd || isBusy || isVisited))
+            {
+                isChanged |= my.Ended.Remove(chat.Id);
+            }
+
+            // A command left behind may end long after the turn, and a short turn may pass between two looks.
+            var hasEnded = last.TryGetValue(chat.Id, out var was) && (was.IsBusy || chat.LastEnd > was.Edge);
+            if (hasEnded && !isBusy && chat.Status is Status.Idle or Status.Finished)
+            {
+                my.Ended[chat.Id] = chat.LastEnd;
+                isChanged = true;
+            }
+
+            last[chat.Id] = (chat.LastEnd, isBusy);
+        }
+
+        var known = chats.Select(chat => chat.Id).ToHashSet();
+        foreach (var gone in my.Ended.Keys.Where(id => !known.Contains(id)).ToList()) isChanged |= my.Ended.Remove(gone);
         return isChanged;
     }
 

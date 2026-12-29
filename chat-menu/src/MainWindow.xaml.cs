@@ -27,6 +27,8 @@ public partial class MainWindow : Window
     // As read from the app, and the same with the person's own marks on.
     private List<Chat> _read = [], _chats = [];
     private string? _open;
+    // How each chat stood at the last look: its latest turn edge, and whether it was at work.
+    private readonly Dictionary<string, (long Edge, bool IsBusy)> _last = [];
     // Just archived or restored: off the list at once, until the app catches up.
     private readonly Dictionary<string, DateTime> _gone = [];
     private string? _editing;
@@ -163,7 +165,9 @@ public partial class MainWindow : Window
         if (_isArchive) return;
         var before = _open;
         _open = _read.MaxBy(chat => Math.Max(chat.LastSeen, My.Seen.GetValueOrDefault(chat.Id)))?.Id;
-        if (ChatSource.NoteLeft(_read, My, (before, _open))) _store.Save();
+        var isChanged = ChatSource.NoteLeft(_read, My, (before, _open));
+        isChanged |= ChatSource.NoteEnded(_read, My, _last, (before, _open));
+        if (isChanged) _store.Save();
     }
 
     /// <summary>A press on a row leaves the keyboard with Claude: taking it for a moment made both windows blink.</summary>
@@ -356,7 +360,12 @@ public partial class MainWindow : Window
     {
         if (row is null) return;
         var wasNews = Rows.IsNews(row.Chat);
-        Change(() => My.Seen[row.Id] = Now());
+        Change(() =>
+        {
+            My.Seen[row.Id] = Now();
+            // The chat left behind was before the person's eyes: no need to wait a second for the next look.
+            if (_open is { } left && left != row.Id) My.Ended.Remove(left);
+        });
         Start(() => Links.OpenChat(row.Id));
         if (wasNews) Reveal(row.Chat);
     }

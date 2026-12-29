@@ -15,6 +15,8 @@ public sealed class Store
         public HashSet<string> Left { get; set; } = [];
         /// <summary>When the person said a chat needn't wait for them; it holds until the chat's next turn.</summary>
         public Dictionary<string, long> Dropped { get; set; } = [];
+        /// <summary>Turns the menu saw end, by chat: news until the person has been to the chat, whatever the app says.</summary>
+        public Dictionary<string, long> Ended { get; set; } = [];
         /// <summary>Questions older than this stay out: the first start would bring up every one of the past months.</summary>
         public long WaitingFrom { get; set; }
         public List<string> Closed { get; set; } = [];
